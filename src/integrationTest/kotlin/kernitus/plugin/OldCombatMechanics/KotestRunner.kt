@@ -15,6 +15,7 @@ import io.kotest.core.spec.IsolationMode
 import io.kotest.core.test.TestCase
 import io.kotest.core.test.TestCaseOrder
 import io.kotest.core.test.TestResult
+import io.kotest.core.test.TestType
 import io.kotest.engine.TestEngineLauncher
 import io.kotest.engine.listener.AbstractTestEngineListener
 import io.kotest.engine.listener.CompositeTestEngineListener
@@ -25,6 +26,7 @@ import org.bukkit.Bukkit
 import org.bukkit.plugin.java.JavaPlugin
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
+import kotlin.reflect.KClass
 
 @OptIn(ExperimentalKotest::class)
 object KotestProjectConfig : AbstractProjectConfig() {
@@ -70,6 +72,20 @@ object KotestRunner {
             Runnable {
                 try {
                     var hasFailures = false
+                    var finished = 0
+                    var skipped = 0
+                    val filtered =
+                        listOf("kotest.filter.specs", "kotest.filter.tests").any {
+                            !System.getProperty(it).isNullOrBlank()
+                        }
+                    // Kotest checks capability conditions before filtering, so even an unmatched disabled
+                    // case can arrive as ignored. Apply the same path patterns when counting those cases.
+                    val testPatterns =
+                        System
+                            .getProperty("kotest.filter.tests", "")
+                            .split(',')
+                            .filter { it.isNotBlank() }
+                            .map { Regex(it.replace("*", ".*?")) }
                     val failureLines = ArrayList<String>(16)
 
                     fun throwableFromResult(result: TestResult): Throwable? {
@@ -125,10 +141,23 @@ object KotestRunner {
 
                     val listener =
                         object : AbstractTestEngineListener() {
+                            override suspend fun testIgnored(
+                                testCase: TestCase,
+                                reason: String?,
+                            ) {
+                                // Kotest reports excluded cases and capability skips through the same callback.
+                                if (testCase.type == TestType.Test &&
+                                    testPatterns.all { it.matches(testCase.descriptor.path(false).value) }
+                                ) {
+                                    skipped++
+                                }
+                            }
+
                             override suspend fun testFinished(
                                 testCase: TestCase,
                                 result: TestResult,
                             ) {
+                                if (testCase.type == TestType.Test) finished++
                                 if (result.isFailure || result.isError) {
                                     hasFailures = true
                                     if (failureLines.size < 25) {
@@ -137,8 +166,25 @@ object KotestRunner {
                                 }
                             }
 
+                            override suspend fun specFinished(
+                                kclass: KClass<*>,
+                                result: TestResult,
+                            ) {
+                                if (result.isErrorOrFailure) {
+                                    hasFailures = true
+                                    if (failureLines.size < 25) {
+                                        failureLines.add("${kclass.simpleName}: ${result.errorOrNull}")
+                                    }
+                                }
+                            }
+
                             override suspend fun engineFinished(t: List<Throwable>) {
-                                val success = t.isEmpty() && !hasFailures
+                                val selected = finished + skipped
+                                val counts = "$selected selected, $finished finished, $skipped skipped"
+                                plugin.dataFolder.resolve("test-counts.txt").writeText(counts)
+                                val emptySelection = filtered && selected == 0
+                                if (emptySelection) failureLines.add("The Kotest filters selected no test cases")
+                                val success = t.isEmpty() && !hasFailures && !emptySelection
                                 TestResultWriter.writeFailureSummary(plugin, failureLines)
                                 TestResultWriter.writeAndShutdown(plugin, success)
                             }

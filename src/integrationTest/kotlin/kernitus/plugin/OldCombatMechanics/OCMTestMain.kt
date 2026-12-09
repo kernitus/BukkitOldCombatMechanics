@@ -10,11 +10,13 @@ import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage
 import org.bukkit.Bukkit
 import org.bukkit.plugin.java.JavaPlugin
 import java.lang.reflect.InvocationTargetException
+import java.nio.file.Files
 import java.util.logging.Level
 
 class OCMTestMain : JavaPlugin() {
     override fun onEnable() {
         logger.info("Enabled OCMTest plugin")
+        Files.createDirectories(dataFolder.toPath())
 
         // Initialise player data storage
         val ocm = Bukkit.getPluginManager().getPlugin("OldCombatMechanics") as OCMMain

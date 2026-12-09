@@ -615,6 +615,7 @@ for (version in integrationTestVersions) {
     val suffix = versionTaskSuffix(version)
     val runDir = file("run/$version")
     val resultFile = runDir.resolve("plugins/OldCombatMechanicsTest/test-results.txt")
+    val countsFile = runDir.resolve("plugins/OldCombatMechanicsTest/test-counts.txt")
     val failuresFile = runDir.resolve("plugins/OldCombatMechanicsTest/test-failures.txt")
     val vanillaCacheFile = runDir.resolve("cache/mojang_$version.jar")
     val logFile = layout.buildDirectory.file("integration-test-logs/$suffix.log")
@@ -739,6 +740,7 @@ for (version in integrationTestVersions) {
                 if (resultFile.exists()) {
                     resultFile.delete()
                 }
+                countsFile.delete()
                 if (failuresFile.exists()) {
                     failuresFile.delete()
                 }
@@ -756,6 +758,7 @@ for (version in integrationTestVersions) {
                     throw GradleException("Test results file not found for $version. Tests may not have run correctly.")
                 }
                 val result = resultFile.readText().trim()
+                if (countsFile.isFile) logger.lifecycle("[$version] ${countsFile.readText()}")
                 val log = logFile.get().asFile
                 val summary = parseKotestSummary(log)
                 summary?.let {
