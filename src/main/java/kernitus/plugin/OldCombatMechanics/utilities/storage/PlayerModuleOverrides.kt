@@ -34,6 +34,10 @@ object PlayerModuleOverrides {
     }
 
     @JvmStatic
+    fun hasForceEnabledPlayer(moduleName: String): Boolean =
+        overridesByPlayer.values.any { it[moduleName] == PlayerModuleOverride.FORCE_ENABLED }
+
+    @JvmStatic
     fun getOverride(
         human: HumanEntity,
         moduleName: String,

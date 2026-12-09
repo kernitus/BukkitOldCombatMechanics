@@ -25,6 +25,7 @@ import kernitus.plugin.OldCombatMechanics.utilities.potions.WeaknessCompensation
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.VersionCompatUtils
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Location
@@ -635,6 +636,62 @@ class WeaponDamageBaselineIntegrationTest :
                 ocm.config.set("old-tool-damage.damages.DIAMOND_SWORD", 4.625)
                 reload()
                 damage(item) shouldBe (7.0 plusOrMinus 0.001)
+            }
+        }
+
+        test("force-enabled tool damage preserves native hits and releases their shared immunity history") {
+            fixture {
+                configure(false)
+                val item = weapon("DIAMOND_SWORD")
+                val api = checkNotNull(Bukkit.getServicesManager().load(OldCombatMechanicsAPI::class.java))
+                ocm.config.set("old-tool-damage.damages.DIAMOND_SWORD", 4.625)
+                reload()
+                damage(item) shouldBe (7.0 plusOrMinus 0.001)
+                rawDamages shouldBe emptyList()
+
+                val other = FakePlayer(plugin)
+                other.spawn(location.clone().add(0.0, 0.0, 2.0))
+                try {
+                    val bystander = checkNotNull(Bukkit.getPlayer(other.uuid))
+                    val unrelated = target().also { it.teleport(location.clone().add(0.0, 0.0, 8.0)) }
+                    val shared = target()
+
+                    suspend fun awaitClearedHistory() {
+                        check(shared.lastDamage > 0.0)
+                        withTimeout(10_000) {
+                            while (shared.lastDamage != 0.0) ticks(1)
+                        }
+                        check(shared.noDamageTicks > shared.maximumNoDamageTicks / 2)
+                    }
+
+                    api.forceEnableModuleForPlayer(attacker, "old-tool-damage")
+                    equip(item)
+
+                    unrelated.damage(5.0, bystander)
+                    unrelated.health shouldBe (35.0 plusOrMinus 0.001)
+                    attack(shared)
+                    shared.health shouldBe (35.375 plusOrMinus 0.001)
+                    rawDamages.single() shouldBe (7.0 plusOrMinus 0.001)
+                    awaitClearedHistory()
+                    unrelated.lastDamage shouldBe (5.0 plusOrMinus 0.001)
+
+                    shared.damage(6.0, bystander)
+                    shared.health shouldBe (34.0 plusOrMinus 0.001)
+                    awaitClearedHistory()
+                    shared.damage(5.0, bystander)
+                    shared.health shouldBe (34.0 plusOrMinus 0.001)
+                    awaitClearedHistory()
+
+                    api.clearModuleOverrideForPlayer(attacker, "old-tool-damage")
+                    shared.lastDamage shouldBe (6.0 plusOrMinus 0.001)
+                    shared.damage(5.0, bystander)
+                    shared.health shouldBe (34.0 plusOrMinus 0.001)
+                    damage(item) shouldBe (7.0 plusOrMinus 0.001)
+                    rawDamages.size shouldBe 1
+                } finally {
+                    api.clearModuleOverrideForPlayer(attacker, "old-tool-damage")
+                    other.removePlayer()
+                }
             }
         }
 

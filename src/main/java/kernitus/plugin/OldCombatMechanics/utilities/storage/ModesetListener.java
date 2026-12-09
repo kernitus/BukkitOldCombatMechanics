@@ -120,10 +120,10 @@ public class ModesetListener extends OCMModule {
         updateModeset(player, player.getWorld(), null, PlayerModesetChangeEvent.Reason.JOIN);
     }
 
-    @EventHandler(priority = EventPriority.LOWEST)
+    @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerQuit(PlayerQuitEvent event) {
         final Player player = event.getPlayer();
-        PlayerModuleOverrides.clearAll(player);
+        if (PlayerModuleOverrides.clearAll(player) && plugin.isEnabled()) ModuleLoader.toggleModules();
     }
 
     @EventHandler(ignoreCancelled = false)

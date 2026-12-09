@@ -56,6 +56,14 @@ public abstract class OCMModule implements Listener {
         return Config.moduleEnabled(configName, null);
     }
 
+    public final boolean needsListener() {
+        return isEnabled() || PlayerModuleOverrides.hasForceEnabledPlayer(configName);
+    }
+
+    /** Updates auxiliary listeners when the first player needs this module or the last one stops using it. */
+    public void onListenerStateChanged(boolean enabled) {
+    }
+
     /**
      * Checks whether the module is present in the default modeset for the specified world
      *

@@ -81,7 +81,7 @@ class OldCombatMechanicsAPIImpl(
                 previousOverride,
                 PlayerModuleOverride.DEFAULT,
             )
-            notifyPlayerStateChanged(player)
+            notifyPlayerStateChanged(player, overridesChanged = true)
         }
     }
 
@@ -96,7 +96,7 @@ class OldCombatMechanicsAPIImpl(
                     PlayerModuleOverride.DEFAULT,
                 )
             }
-            notifyPlayerStateChanged(player)
+            notifyPlayerStateChanged(player, overridesChanged = true)
         }
     }
 
@@ -144,7 +144,7 @@ class OldCombatMechanicsAPIImpl(
         changes.forEach { (moduleName, previousOverride, newOverride) ->
             fireModuleOverrideChangeEvent(player, moduleName, previousOverride, newOverride)
         }
-        notifyPlayerStateChanged(player)
+        notifyPlayerStateChanged(player, overridesChanged = true)
     }
 
     override fun isModuleEnabledForPlayer(
@@ -216,7 +216,7 @@ class OldCombatMechanicsAPIImpl(
         }
         PlayerModuleOverrides.setOverride(player, normalisedModuleName, newOverride)
         fireModuleOverrideChangeEvent(player, normalisedModuleName, previousOverride, newOverride)
-        notifyPlayerStateChanged(player)
+        notifyPlayerStateChanged(player, overridesChanged = true)
     }
 
     private fun fireModesetChangeEvent(
@@ -241,12 +241,16 @@ class OldCombatMechanicsAPIImpl(
         )
     }
 
-    private fun notifyPlayerStateChanged(player: Player) {
-        if (Bukkit.isPrimaryThread()) {
-            ModuleLoader.notifyPlayerStateChanged(player)
-            return
-        }
-        Bukkit.getScheduler().runTask(plugin, Runnable { ModuleLoader.notifyPlayerStateChanged(player) })
+    private fun notifyPlayerStateChanged(
+        player: Player,
+        overridesChanged: Boolean = false,
+    ) {
+        val apply =
+            Runnable {
+                if (overridesChanged) ModuleLoader.toggleModules()
+                ModuleLoader.notifyPlayerStateChanged(player)
+            }
+        if (Bukkit.isPrimaryThread()) apply.run() else Bukkit.getScheduler().runTask(plugin, apply)
     }
 
     private data class ModuleOverrideChange(

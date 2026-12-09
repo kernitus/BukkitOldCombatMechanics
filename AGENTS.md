@@ -117,6 +117,7 @@ This file holds always-on repository guidance and routing hints. Detailed workfl
 
 - Player storage decodes BSON on load and reads active modesets from memory. Scheduled and shutdown writes share one ordered writer and replace the file atomically. An unreadable existing store prevents startup.
 - Configuration reload publishes validated settings, assignments and world rules together. Upgrades preserve operator-defined maps, and a cancelled world unload retains its restrictions.
+- Configurable Bukkit and packet listeners remain registered while configuration or an online player's force-enable override requires them. Clear overrides on quit and retain the established damage listener order when registration changes.
 
 - Module assignment is strict for configurable modules at top-level category scope: every non-internal module must appear in at most one of `always_enabled_modules`, `disabled_modules`, or the aggregate `modesets` category. A module may appear in more than one individual modeset because modesets are alternative player modes.
 - Internal modules (`modeset-listener`, `attack-cooldown-tracker`, `entity-damage-listener`) are always enabled and must not be listed in configurable module groups.

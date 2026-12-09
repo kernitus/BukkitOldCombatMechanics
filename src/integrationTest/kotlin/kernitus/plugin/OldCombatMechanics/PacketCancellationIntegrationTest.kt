@@ -29,6 +29,7 @@ import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSo
 import io.kotest.common.ExperimentalKotest
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import kernitus.plugin.OldCombatMechanics.api.OldCombatMechanicsAPI
 import kernitus.plugin.OldCombatMechanics.utilities.Config
 import org.bukkit.Bukkit
 import org.bukkit.Location
@@ -102,6 +103,8 @@ class PacketCancellationIntegrationTest :
                 Config.reload()
             }
         }
+
+        val moduleApi = checkNotNull(Bukkit.getServicesManager().load(OldCombatMechanicsAPI::class.java))
 
         fun spawnFakePlayer(): Pair<FakePlayer, Player> {
             val world = Bukkit.getWorld("world") ?: error("world not loaded")
@@ -191,6 +194,13 @@ class PacketCancellationIntegrationTest :
                     runPacketThroughPacketEvents(player, flamePacket) shouldBe false
                 }
                 withModuleState("disable-sword-sweep-particles", enabled = false) {
+                    runPacketThroughPacketEvents(player, sweepPacket()) shouldBe false
+                    moduleApi.forceEnableModuleForPlayer(player, "disable-sword-sweep-particles")
+                    try {
+                        runPacketThroughPacketEvents(player, sweepPacket()) shouldBe true
+                    } finally {
+                        moduleApi.clearAllModuleOverridesForPlayer(player)
+                    }
                     runPacketThroughPacketEvents(player, sweepPacket()) shouldBe false
                 }
             } finally {

@@ -6,13 +6,18 @@
 package kernitus.plugin.OldCombatMechanics.utilities.damage;
 
 import kernitus.plugin.OldCombatMechanics.OCMMain;
+import kernitus.plugin.OldCombatMechanics.api.PlayerModuleOverride;
 import kernitus.plugin.OldCombatMechanics.module.OCMModule;
 import kernitus.plugin.OldCombatMechanics.module.ModuleSwordBlocking;
+import kernitus.plugin.OldCombatMechanics.utilities.Config;
+import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerModuleOverrides;
 import org.bukkit.Bukkit;
 import org.bukkit.NamespacedKey;
+import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.HumanEntity;
 import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
@@ -28,8 +33,11 @@ public class EntityDamageByEntityListener extends OCMModule {
 
     private static EntityDamageByEntityListener INSTANCE;
     private boolean enabled;
+    private boolean enabledByConfig;
     private final Map<UUID, Double> lastDamages;
     private final Map<UUID, Long> lastDamageExpiryTicks;
+    private final Map<UUID, LivingEntity> clearedNativeHistories = new HashMap<>();
+    private long historyGeneration;
     private long tickCounter;
     private final Map<EntityDamageEvent, PendingDamage> pendingDamages = new IdentityHashMap<>();
     private final Map<UUID, Long> acceptedDamageSequences = new HashMap<>();
@@ -39,6 +47,9 @@ public class EntityDamageByEntityListener extends OCMModule {
     private static final long MIN_LAST_DAMAGE_TTL_TICKS = 20L;
     private static final String[] DAMAGE_TYPE_REGISTRIES = {"damage_type", "damage_types"};
     private static final String BYPASSES_COOLDOWN_TAG = "bypasses_cooldown";
+    private static final String[] DAMAGE_MODULES = {
+            "old-tool-damage", "old-potion-effects", "old-critical-hits", "old-armour-strength", "sword-blocking"
+    };
     private DamageSourceCooldownBypassSupport damageSourceCooldownBypassSupport;
     private boolean warnedImmunityRecalculation;
 
@@ -59,12 +70,31 @@ public class EntityDamageByEntityListener extends OCMModule {
         return enabled;
     }
 
-    public void setEnabled(boolean enabled) {
+    public void updateActivation() {
+        enabledByConfig = false;
+        boolean enabledByOverride = false;
+        for (String moduleName : DAMAGE_MODULES) {
+            enabledByConfig |= Config.moduleEnabled(moduleName);
+            enabledByOverride |= PlayerModuleOverrides.hasForceEnabledPlayer(moduleName);
+        }
+        setEnabled(enabledByConfig || enabledByOverride);
+    }
+
+    private void setEnabled(boolean enabled) {
+        if (this.enabled == enabled) return;
         this.enabled = enabled;
         if (enabled) {
             startExpirySweeperIfNeeded();
         } else {
             stopExpirySweeperIfNeeded();
+            historyGeneration++;
+            clearedNativeHistories.forEach((uuid, target) -> {
+                final Double baseline = lastDamages.get(uuid);
+                if (baseline != null && target.isValid() && target.getLastDamage() == 0 && hasImmunity(target)) {
+                    target.setLastDamage(baseline);
+                }
+            });
+            clearedNativeHistories.clear();
             lastDamages.clear();
             lastDamageExpiryTicks.clear();
             pendingDamages.clear();
@@ -108,14 +138,71 @@ public class EntityDamageByEntityListener extends OCMModule {
             it.remove();
             lastDamages.remove(uuid);
             acceptedDamageSequences.remove(uuid);
+            clearedNativeHistories.remove(uuid);
         }
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void onEntityDamage(EntityDamageEvent event) {
+        if (!enabledByConfig && !hasApplicableOverride(event)) {
+            reconcileNativeImmunity(event);
+            return;
+        }
         try (AttackCooldownSnapshot.Scope scope = AttackCooldownSnapshot.enter(event)) {
             processEntityDamage(event, BlockingDamageRecalculation.captureImmunityState(event));
         }
+    }
+
+    private static boolean hasApplicableOverride(EntityDamageEvent event) {
+        final Entity victim = event.getEntity();
+        if (isForceEnabled(victim, "old-armour-strength")) return true;
+        if (!(event instanceof EntityDamageByEntityEvent)) return false;
+        final Entity attacker = ((EntityDamageByEntityEvent) event).getDamager();
+        final Entity modesetOwner = attacker instanceof HumanEntity ? attacker : victim;
+        if (victim instanceof Player && isForceEnabled(modesetOwner, "sword-blocking")) return true;
+        return (isForceEnabled(attacker, "old-tool-damage")
+                        || isForceEnabled(modesetOwner, "old-potion-effects")
+                        || isForceEnabled(modesetOwner, "old-critical-hits")) && isPrimaryMeleeAttack(event);
+    }
+
+    private static boolean isForceEnabled(Entity entity, String module) {
+        return entity instanceof HumanEntity
+                && (!(entity instanceof OfflinePlayer) || ((OfflinePlayer) entity).isOnline())
+                && PlayerModuleOverrides.getOverride((HumanEntity) entity, module) == PlayerModuleOverride.FORCE_ENABLED;
+    }
+
+    private static boolean hasImmunity(LivingEntity target) {
+        return (float) target.getNoDamageTicks() > (float) target.getMaximumNoDamageTicks() / 2.0F;
+    }
+
+    private void reconcileNativeImmunity(EntityDamageEvent event) {
+        if (!(event.getEntity() instanceof LivingEntity)) return;
+        final LivingEntity victim = (LivingEntity) event.getEntity();
+        final Double baseline = resolveStoredDamage(victim);
+        if (baseline == null || damageSourceBypassesCooldown(event)) return;
+        if (!hasImmunity(victim)) {
+            clearStoredDamage(victim);
+            return;
+        }
+
+        final double nativeHistory = victim.getLastDamage();
+        final BlockingDamageRecalculation.OriginalDamage original = BlockingDamageRecalculation.captureImmunityState(event);
+        final double incoming = original != null ? original.getNativeBaseline() : event.getDamage() + nativeHistory;
+        if (nativeHistory != baseline) {
+            victim.setLastDamage(baseline);
+            if (incoming <= baseline) {
+                event.setDamage(0);
+                event.setCancelled(true);
+                return;
+            }
+            if (original == null) {
+                event.setDamage(incoming - baseline);
+            } else if (!BlockingDamageRecalculation.replaceNativeImmunity(event, -baseline)) {
+                retainOriginalNativeDamage(event, original);
+                return;
+            }
+        }
+        pendingDamages.put(event, new PendingDamage(incoming, ++damageSequence));
     }
 
     private void processEntityDamage(EntityDamageEvent event, BlockingDamageRecalculation.OriginalDamage original) {
@@ -353,8 +440,12 @@ public class EntityDamageByEntityListener extends OCMModule {
         if (event instanceof EntityDamageByEntityEvent) {
             if (damagee instanceof LivingEntity && lastDamages.containsKey(damagee.getUniqueId())) {
                 // Set last damage to 0, so we can detect attacks even by weapons with a weaker attack value than what OCM would calculate
+                final LivingEntity livingDamagee = (LivingEntity) damagee;
+                final long generation = historyGeneration;
                 Bukkit.getScheduler().runTaskLater(plugin, () -> {
-                    ((LivingEntity) damagee).setLastDamage(0);
+                    if (generation != historyGeneration || resolveStoredDamage(livingDamagee) == null) return;
+                    livingDamagee.setLastDamage(0);
+                    clearedNativeHistories.put(damagee.getUniqueId(), livingDamagee);
                     debug("Set last damage to 0", damagee);
                     debug("Set last damage to 0");
                 }, 1L);
@@ -461,6 +552,7 @@ public class EntityDamageByEntityListener extends OCMModule {
             lastDamageExpiryTicks.remove(uuid);
             lastDamages.remove(uuid);
             acceptedDamageSequences.remove(uuid);
+            clearedNativeHistories.remove(uuid);
             return null;
         }
         return lastDamages.get(uuid);
@@ -471,6 +563,7 @@ public class EntityDamageByEntityListener extends OCMModule {
         lastDamageExpiryTicks.remove(uuid);
         lastDamages.remove(uuid);
         acceptedDamageSequences.remove(uuid);
+        clearedNativeHistories.remove(uuid);
     }
 
     private static final class PendingDamage {

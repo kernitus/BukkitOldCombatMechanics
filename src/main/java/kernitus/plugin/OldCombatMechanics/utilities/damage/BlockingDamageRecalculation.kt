@@ -22,10 +22,18 @@ object BlockingDamageRecalculation {
         immunityModifier?.let { event.isApplicable(it) } == true
 
     @JvmStatic
-    fun removeNativeImmunity(event: EntityDamageEvent): Boolean {
+    fun removeNativeImmunity(event: EntityDamageEvent): Boolean = replaceNativeImmunity(event, 0.0)
+
+    @JvmStatic
+    fun replaceNativeImmunity(
+        event: EntityDamageEvent,
+        reduction: Double,
+    ): Boolean {
         val modifier = immunityModifier ?: return false
         if (!event.isApplicable(modifier)) return false
-        if (event.getDamage(modifier) == 0.0 && event.getOriginalDamage(modifier) == 0.0) return true
+        if (event.getDamage(modifier) == 0.0 && event.getOriginalDamage(modifier) == 0.0) {
+            return replaceModifier(event, modifier, reduction)
+        }
         val accessor = functionsField ?: return false
         return try {
             @Suppress("UNCHECKED_CAST")
@@ -39,7 +47,7 @@ object BlockingDamageRecalculation {
                     .sumOf { event.getDamage(it) }
             // setDamage(double) retains additive foreign adjustments. Remove only the native
             // captured reduction, preserving changes made by earlier plugins to this modifier.
-            replaceModifier(event, modifier, event.getDamage(modifier) - nativeFunction.apply(upstream))
+            replaceModifier(event, modifier, event.getDamage(modifier) - nativeFunction.apply(upstream) + reduction)
         } catch (_: IllegalAccessException) {
             false
         } catch (_: RuntimeException) {

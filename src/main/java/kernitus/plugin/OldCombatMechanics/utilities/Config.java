@@ -9,7 +9,6 @@ import kernitus.plugin.OldCombatMechanics.ModuleLoader;
 import kernitus.plugin.OldCombatMechanics.OCMConfigHandler;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.module.OCMModule;
-import kernitus.plugin.OldCombatMechanics.utilities.damage.EntityDamageByEntityListener;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.WeaponDamages;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
@@ -61,17 +60,6 @@ public class Config {
 
         Messenger.reloadConfig(config.getBoolean("debug.enabled"), config.getString("message-prefix"));
         WeaponDamages.initialise(plugin);
-
-        //Set EntityDamagedByEntityListener to enabled if any module using the old damage pipeline is enabled
-        final EntityDamageByEntityListener EDBEL = EntityDamageByEntityListener.getINSTANCE();
-        if (EDBEL != null) {
-            EDBEL.setEnabled(moduleEnabled("old-tool-damage") ||
-                    moduleEnabled("old-potion-effects")
-                    || moduleEnabled("old-critical-hits")
-                    || moduleEnabled("old-armour-strength")
-                    || moduleEnabled("sword-blocking")
-            );
-        }
 
         // Dynamically registers / unregisters all event listeners for optimal performance!
         ModuleLoader.toggleModules();

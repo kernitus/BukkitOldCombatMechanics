@@ -8,6 +8,7 @@ package kernitus.plugin.OldCombatMechanics;
 import kernitus.plugin.OldCombatMechanics.module.OCMModule;
 import kernitus.plugin.OldCombatMechanics.utilities.EventRegistry;
 import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
+import kernitus.plugin.OldCombatMechanics.utilities.damage.EntityDamageByEntityListener;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -36,6 +37,9 @@ public class ModuleLoader {
     }
 
     public static void toggleModules() {
+        final EntityDamageByEntityListener damageListener = EntityDamageByEntityListener.getINSTANCE();
+        if (damageListener != null) damageListener.updateActivation();
+
         // These LOWEST listeners depend on the registration order established in OCMMain.
         // Re-enabling one alone would append it after its consumers. Refresh this group
         // only when membership changes, leaving ordinary reloads and other modules alone.
@@ -44,7 +48,7 @@ public class ModuleLoader {
                 "entity-damage-listener", "shield-damage-reduction", "old-armour-strength"));
         final boolean pipelineChanged = modules.stream()
                 .filter(module -> damagePipeline.contains(module.getConfigName()))
-                .anyMatch(module -> eventRegistry.isRegistered(module) != module.isEnabled());
+                .anyMatch(module -> eventRegistry.isRegistered(module) != module.needsListener());
         if (pipelineChanged) {
             modules.stream().filter(module -> damagePipeline.contains(module.getConfigName()))
                     .forEach(eventRegistry::unregisterListener);
@@ -53,19 +57,21 @@ public class ModuleLoader {
         // initial enable and reload. Preserve the existing order of the other consumers.
         modules.stream().filter(module -> module.getConfigName().equals("old-fishing-knockback")
                         || module.getConfigName().equals("projectile-knockback"))
-                .forEach(module -> setState(module, module.isEnabled()));
+                .forEach(module -> setState(module, module.needsListener()));
         modules.stream().filter(module -> !module.getConfigName().equals("old-fishing-knockback")
                         && !module.getConfigName().equals("projectile-knockback"))
-                .forEach(module -> setState(module, module.isEnabled()));
+                .forEach(module -> setState(module, module.needsListener()));
     }
 
     private static void setState(OCMModule module, boolean state) {
         if (state) {
             if (eventRegistry.registerListener(module)) {
+                module.onListenerStateChanged(true);
                 Messenger.debug("Enabled " + module.getClass().getSimpleName());
             }
         } else {
             if (eventRegistry.unregisterListener(module)) {
+                module.onListenerStateChanged(false);
                 Messenger.debug("Disabled " + module.getClass().getSimpleName());
             }
         }

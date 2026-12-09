@@ -25,6 +25,11 @@ public class ModuleSwordSweepParticles extends OCMModule {
 
     @Override
     public void reload() {
-        plugin.getPacketSupport().update("sweep particle suppression", particleListener, isEnabled());
+        onListenerStateChanged(needsListener());
+    }
+
+    @Override
+    public void onListenerStateChanged(boolean enabled) {
+        plugin.getPacketSupport().update("sweep particle suppression", particleListener, enabled);
     }
 }

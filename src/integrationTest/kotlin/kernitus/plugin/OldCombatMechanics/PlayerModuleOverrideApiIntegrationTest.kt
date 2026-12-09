@@ -23,11 +23,14 @@ import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.getPla
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.setPlayerData
 import org.bukkit.Bukkit
 import org.bukkit.Location
+import org.bukkit.Material
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
 import org.bukkit.event.HandlerList
 import org.bukkit.event.Listener
 import org.bukkit.event.player.PlayerQuitEvent
+import org.bukkit.event.player.PlayerSwapHandItemsEvent
+import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.java.JavaPlugin
 
 @OptIn(ExperimentalKotest::class)
@@ -127,6 +130,33 @@ class PlayerModuleOverrideApiIntegrationTest :
                 api.clearModuleOverrideForPlayer(player, moduleName)
                 module.isEnabled(player) shouldBe baseline
             }
+        }
+
+        test("force-enabling offhand restrictions intercepts swaps until the last override is removed") {
+            fun swapBlocked(target: Player): Boolean {
+                val swap = PlayerSwapHandItemsEvent(target, ItemStack(Material.AIR), ItemStack(Material.STONE))
+                Bukkit.getPluginManager().callEvent(swap)
+                return swap.isCancelled
+            }
+
+            val listeners = PlayerSwapHandItemsEvent.getHandlerList()
+            val second = FakePlayer(testPlugin)
+            second.spawn(player.location)
+            val other = checkNotNull(Bukkit.getPlayer(second.uuid))
+            try {
+                module.isEnabled shouldBe false
+                swapBlocked(player) shouldBe false
+                api.forceEnableModuleForPlayer(player, module.configName)
+                swapBlocked(player) shouldBe true
+                swapBlocked(other) shouldBe false
+                api.forceEnableModuleForPlayer(other, module.configName)
+                api.clearModuleOverrideForPlayer(player, module.configName)
+                swapBlocked(player) shouldBe false
+                swapBlocked(other) shouldBe true
+            } finally {
+                second.removePlayer()
+            }
+            listeners.registeredListeners.none { it.listener === module } shouldBe true
         }
 
         test("unknown and internal module names are rejected") {

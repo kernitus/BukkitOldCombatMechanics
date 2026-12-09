@@ -40,7 +40,12 @@ public class ModuleAttackSounds extends OCMModule {
     public void reload() {
         blockedSounds = getBlockedSounds();
 
-        plugin.getPacketSupport().update("attack sound suppression", soundListener, isEnabled() && !blockedSounds.isEmpty());
+        onListenerStateChanged(needsListener());
+    }
+
+    @Override
+    public void onListenerStateChanged(boolean enabled) {
+        plugin.getPacketSupport().update("attack sound suppression", soundListener, enabled && !blockedSounds.isEmpty());
     }
 
     private Set<String> getBlockedSounds() {
