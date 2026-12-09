@@ -133,7 +133,7 @@ public class ModesetListener extends OCMModule {
         Messenger.info("Loaded configured world " + world.getName());
     }
 
-    @EventHandler(ignoreCancelled = false)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onWorldUnload(WorldUnloadEvent event) {
         final World world = event.getWorld();
         Config.removeWorld(world);

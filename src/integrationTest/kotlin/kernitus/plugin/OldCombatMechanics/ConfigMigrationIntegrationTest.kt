@@ -20,7 +20,11 @@ import kernitus.plugin.OldCombatMechanics.utilities.potions.PotionKey
 import org.bukkit.Bukkit
 import org.bukkit.Material
 import org.bukkit.configuration.file.YamlConfiguration
+import org.bukkit.event.EventHandler
+import org.bukkit.event.EventPriority
 import org.bukkit.event.HandlerList
+import org.bukkit.event.Listener
+import org.bukkit.event.world.WorldUnloadEvent
 import org.bukkit.plugin.java.JavaPlugin
 import java.io.File
 import java.io.IOException
@@ -449,6 +453,36 @@ class ConfigMigrationIntegrationTest :
                         check(failure.message.orEmpty().contains(path))
                         ocm.config.getStringList(path) shouldBe entries
                     }
+                }
+            }
+        }
+
+        test("world unload cancellation leaves restrictions in place") {
+            runSync {
+                withConfigFile {
+                    val world = Bukkit.getWorlds().first()
+                    ocm.config.set("worlds.${world.name}", listOf("old"))
+                    ocm.saveConfig()
+                    Config.reload()
+                    val listener =
+                        object : Listener {
+                            @EventHandler(priority = EventPriority.HIGHEST)
+                            fun cancelUnload(event: WorldUnloadEvent) {
+                                if (event.world == world) event.isCancelled = true
+                            }
+                        }
+                    Bukkit.getPluginManager().registerEvents(listener, testPlugin)
+                    try {
+                        val cancelled = WorldUnloadEvent(world)
+                        Bukkit.getPluginManager().callEvent(cancelled)
+                        cancelled.isCancelled shouldBe true
+                        Config.getAllowedModesets(world) shouldBe setOf("old")
+                    } finally {
+                        HandlerList.unregisterAll(listener)
+                    }
+
+                    Bukkit.getPluginManager().callEvent(WorldUnloadEvent(world))
+                    Config.getAllowedModesets(world) shouldBe Config.getModesetNames()
                 }
             }
         }
