@@ -1,0 +1,179 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+package kernitus.plugin.OldCombatMechanics.utilities.storage
+
+import org.bson.BsonBinaryReader
+import org.bson.BsonBinaryWriter
+import org.bson.Document
+import org.bson.codecs.BsonValueCodecProvider
+import org.bson.codecs.DecoderContext
+import org.bson.codecs.DocumentCodec
+import org.bson.codecs.EncoderContext
+import org.bson.codecs.ValueCodecProvider
+import org.bson.codecs.configuration.CodecRegistries
+import org.bson.io.BasicOutputBuffer
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+internal class PlayerDataStore(
+    private val path: Path,
+    private val schedule: (() -> Unit) -> (() -> Unit),
+    private val onSaveFailure: (Exception) -> Unit,
+    private val writeFile: (Path, ByteArray) -> Unit = { target, bytes -> Files.write(target, bytes) },
+) : AutoCloseable {
+    private val stateLock = Any()
+    private val documentCodec =
+        DocumentCodec(
+            CodecRegistries.fromRegistries(
+                CodecRegistries.fromCodecs(DocumentCodec(), PlayerDataCodec()),
+                CodecRegistries.fromProviders(BsonValueCodecProvider(), ValueCodecProvider()),
+            ),
+        )
+
+    // Published player records are replaced as a unit and never shared with callers.
+    private val players = ConcurrentHashMap(load())
+    private var dirty = false
+    private var pending: SaveTask? = null
+    private var closed = false
+
+    fun getPlayerData(uuid: UUID): PlayerData =
+        synchronized(stateLock) {
+            val player =
+                players[uuid] ?: PlayerData().also {
+                    check(!closed) { "Player storage is closed" }
+                    players[uuid] = it
+                    dirty = true
+                    scheduleSaveLocked()
+                }
+            player.copy()
+        }
+
+    fun setPlayerData(
+        uuid: UUID,
+        playerData: PlayerData,
+    ) {
+        synchronized(stateLock) {
+            check(!closed) { "Player storage is closed" }
+            players[uuid] = playerData.copy()
+            dirty = true
+        }
+    }
+
+    fun scheduleSave() {
+        synchronized(stateLock) { scheduleSaveLocked() }
+    }
+
+    private fun scheduleSaveLocked() {
+        if (closed || !dirty || pending != null) return
+        val task = SaveTask()
+        pending = task
+        try {
+            task.cancel = schedule { performScheduledSave(task) }
+        } catch (failure: RuntimeException) {
+            pending = null
+            throw failure
+        }
+    }
+
+    private fun performScheduledSave(task: SaveTask) {
+        val records =
+            synchronized(stateLock) {
+                if (pending !== task) return
+                takeDirtyRecords()
+            }
+        val saved = save(records)
+        synchronized(stateLock) {
+            val changedWhileWriting = dirty
+            dirty = dirty || !saved
+            if (pending === task) pending = null
+            if (changedWhileWriting) scheduleSaveLocked()
+        }
+    }
+
+    fun flush() {
+        val records =
+            synchronized(stateLock) {
+                cancelPendingSave()
+                takeDirtyRecords()
+            }
+        if (!save(records)) synchronized(stateLock) { dirty = true }
+    }
+
+    override fun close() {
+        synchronized(stateLock) {
+            if (closed) return
+            closed = true
+            cancelPendingSave()
+        }
+        flush()
+    }
+
+    private fun cancelPendingSave() {
+        pending?.cancel?.invoke()
+        pending = null
+    }
+
+    private fun takeDirtyRecords(): Map<UUID, PlayerData>? {
+        if (!dirty) return null
+        dirty = false
+        return players
+    }
+
+    private fun load(): MutableMap<UUID, PlayerData> {
+        val bytes =
+            try {
+                Files.readAllBytes(path)
+            } catch (failure: IOException) {
+                if (!Files.notExists(path)) onSaveFailure(failure)
+                return HashMap()
+            }
+
+        try {
+            BsonBinaryReader(ByteBuffer.wrap(bytes)).use { reader ->
+                val document = documentCodec.decode(reader, DecoderContext.builder().build())
+                check(reader.bsonInput.position == bytes.size) { "Unexpected data after the player records" }
+                return document.entries.associateTo(HashMap()) { (uuid, player) ->
+                    UUID.fromString(uuid) to PlayerData.fromDocument(player as Document)
+                }
+            }
+        } catch (failure: RuntimeException) {
+            throw IllegalStateException("Invalid player data in $path", failure)
+        }
+    }
+
+    private fun save(snapshot: Map<UUID, PlayerData>?): Boolean {
+        if (snapshot == null) return true
+
+        return try {
+            val document = Document()
+            snapshot.forEach { (uuid, player) -> document[uuid.toString()] = player }
+            BasicOutputBuffer().use { buffer ->
+                BsonBinaryWriter(buffer).use { writer ->
+                    documentCodec.encode(
+                        writer,
+                        document,
+                        EncoderContext.builder().isEncodingCollectibleDocument(true).build(),
+                    )
+                }
+                writeFile(path, buffer.toByteArray())
+            }
+            true
+        } catch (failure: Exception) {
+            onSaveFailure(failure)
+            false
+        }
+    }
+
+    private fun PlayerData.copy() = PlayerData().also { it.modesetByWorld = HashMap(modesetByWorld) }
+
+    private class SaveTask {
+        var cancel: (() -> Unit)? = null
+    }
+}

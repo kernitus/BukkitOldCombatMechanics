@@ -35,7 +35,6 @@ import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.plugin.java.JavaPlugin
 import java.util.Locale
 import java.util.concurrent.Callable
-import java.util.concurrent.atomic.AtomicReference
 
 @OptIn(ExperimentalKotest::class)
 class ModesetRulesIntegrationTest :
@@ -195,15 +194,6 @@ class ModesetRulesIntegrationTest :
                 modesets = modesets,
                 worlds = worlds,
             )
-        }
-
-        fun clearPendingSaveTask() {
-            val field = PlayerStorage::class.java.getDeclaredField("saveTask")
-            field.isAccessible = true
-            @Suppress("UNCHECKED_CAST")
-            val saveTask = field.get(null) as AtomicReference<Any?>
-            val pending = saveTask.getAndSet(null)
-            pending?.javaClass?.getMethod("cancel")?.invoke(pending)
         }
 
         suspend fun withConfig(block: suspend () -> Unit) {
@@ -677,15 +667,20 @@ class ModesetRulesIntegrationTest :
                 runSync {
                     applySimpleModesetWorlds(mapOf("world" to listOf("old", "new")))
                     setModeset(player, "old")
-                    clearPendingSaveTask()
+                    PlayerStorage.instantSave()
+
+                    fun pendingAsyncTasks() =
+                        Bukkit
+                            .getScheduler()
+                            .pendingTasks
+                            .filter { it.owner == ocm && !it.isSync && !it.isCancelled }
+                            .map { it.taskId }
+                            .toSet()
+                    val before = pendingAsyncTasks()
 
                     api.setModesetForPlayer(player, "old")
 
-                    val field = PlayerStorage::class.java.getDeclaredField("saveTask")
-                    field.isAccessible = true
-                    @Suppress("UNCHECKED_CAST")
-                    val saveTask = field.get(null) as AtomicReference<Any?>
-                    saveTask.get() shouldBe null
+                    (pendingAsyncTasks() - before) shouldBe emptySet()
                     api.getModesetForPlayer(player) shouldBe "old"
                 }
             }

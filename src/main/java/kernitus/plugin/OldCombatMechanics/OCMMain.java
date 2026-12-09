@@ -231,7 +231,7 @@ public class OCMMain extends JavaPlugin {
         });
 
         if (storageInitialised) {
-            PlayerStorage.instantSave();
+            PlayerStorage.close();
             storageInitialised = false;
         }
 
