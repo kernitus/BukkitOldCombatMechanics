@@ -17,6 +17,8 @@ import java.io.UncheckedIOException
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.util.ArrayDeque
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -33,9 +35,9 @@ class PlayerDataStoreTest :
             withDataFile { path ->
                 val scheduler = SaveScheduler()
                 var writes = 0
-                PlayerDataStore(path, scheduler::schedule, ::unexpectedFailure, { target, bytes ->
+                PlayerDataStore(path, scheduler::schedule, ::unexpectedFailure, { source, target ->
                     writes++
-                    Files.write(target, bytes)
+                    replace(source, target)
                 }).use { store ->
                     val data = store.getPlayerData(player)
                     data.setModesetForWorld(world, "old")
@@ -58,12 +60,12 @@ class PlayerDataStoreTest :
                 val writes = AtomicInteger()
                 val writer = Executors.newSingleThreadExecutor()
                 val anotherPlayer = UUID.randomUUID()
-                PlayerDataStore(path, scheduler::schedule, ::unexpectedFailure, { target, bytes ->
+                PlayerDataStore(path, scheduler::schedule, ::unexpectedFailure, { source, target ->
                     if (writes.incrementAndGet() == 1) {
                         staged.countDown()
                         release.awaitSignal()
                     }
-                    Files.write(target, bytes)
+                    replace(source, target)
                 }).use { store ->
                     try {
                         store.setPlayerData(player, playerData(world, "old"))
@@ -100,12 +102,12 @@ class PlayerDataStoreTest :
                 val release = CountDownLatch(1)
                 val writes = AtomicInteger()
                 val workers = Executors.newFixedThreadPool(2)
-                PlayerDataStore(path, scheduler::schedule, ::unexpectedFailure, { target, bytes ->
+                PlayerDataStore(path, scheduler::schedule, ::unexpectedFailure, { source, target ->
                     if (writes.incrementAndGet() == 1) {
                         staged.countDown()
                         release.awaitSignal()
                     }
-                    Files.write(target, bytes)
+                    replace(source, target)
                 }).use { store ->
                     try {
                         store.setPlayerData(player, playerData(world, "old"))
@@ -128,6 +130,35 @@ class PlayerDataStoreTest :
                     }
                 }
                 writes.get() shouldBe 2
+            }
+        }
+
+        "keeps the previous file if replacement fails and retries the dirty snapshot on flush" {
+            withDataFile { path ->
+                val scheduler = SaveScheduler()
+                PlayerDataStore(path, scheduler::schedule, ::unexpectedFailure).use { store ->
+                    store.setPlayerData(player, playerData(world, "old"))
+                }
+                val previous = Files.readAllBytes(path)
+                val failures = mutableListOf<Exception>()
+                val injectedFailure = IOException("Replacement failed")
+                var fail = true
+                PlayerDataStore(path, scheduler::schedule, failures::add, { source, target ->
+                    readModeset(source, player, world) shouldBe "new"
+                    if (fail) throw injectedFailure
+                    replace(source, target)
+                }).use { store ->
+                    store.setPlayerData(player, playerData(world, "new"))
+                    store.scheduleSave()
+                    scheduler.next()()
+                    failures shouldBe listOf(injectedFailure)
+                    Files.readAllBytes(path).contentEquals(previous) shouldBe true
+                    Files.list(path.parent).use { it.count() } shouldBe 1L
+
+                    fail = false
+                    store.flush()
+                    readModeset(path, player, world) shouldBe "new"
+                }
             }
         }
 
@@ -181,6 +212,13 @@ private fun readModeset(
 
 private fun unexpectedFailure(failure: Exception): Nothing =
     throw AssertionError("Unexpected player data write failure", failure)
+
+private fun replace(
+    source: Path,
+    target: Path,
+) {
+    Files.move(source, target, ATOMIC_MOVE, REPLACE_EXISTING)
+}
 
 private fun CountDownLatch.awaitSignal() {
     check(await(10, SECONDS)) { "Test operation did not reach the barrier" }

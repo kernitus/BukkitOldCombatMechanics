@@ -18,21 +18,30 @@ import org.bson.io.BasicOutputBuffer
 import java.io.IOException
 import java.io.UncheckedIOException
 import java.nio.ByteBuffer
+import java.nio.channels.Channels
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.StandardOpenOption.WRITE
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 internal class PlayerDataStore(
-    private val path: Path,
+    path: Path,
     private val schedule: (() -> Unit) -> (() -> Unit),
     private val onSaveFailure: (Exception) -> Unit,
-    private val writeFile: (Path, ByteArray) -> Unit = { target, bytes -> Files.write(target, bytes) },
+    private val replaceFile: (
+        Path,
+        Path,
+    ) -> Unit = { source, target -> Files.move(source, target, ATOMIC_MOVE, REPLACE_EXISTING) },
 ) : AutoCloseable {
     private val stateLock = Any()
     private val writeLock = Any()
+    private val path = resolveDataPath(path)
     private val documentCodec =
         DocumentCodec(
             CodecRegistries.fromRegistries(
@@ -157,6 +166,19 @@ internal class PlayerDataStore(
         }
     }
 
+    private fun resolveDataPath(path: Path): Path =
+        try {
+            // Replace the target of an existing symbolic link, preserving the link itself.
+            path.toRealPath()
+        } catch (failure: NoSuchFileException) {
+            if (!Files.notExists(path, NOFOLLOW_LINKS)) {
+                throw UncheckedIOException("Error locating player data at $path", failure)
+            }
+            path.toAbsolutePath()
+        } catch (failure: IOException) {
+            throw UncheckedIOException("Error locating player data at $path", failure)
+        }
+
     private fun save(snapshot: Map<UUID, PlayerData>?): Boolean {
         if (snapshot == null) return true
 
@@ -171,7 +193,16 @@ internal class PlayerDataStore(
                         EncoderContext.builder().isEncodingCollectibleDocument(true).build(),
                     )
                 }
-                writeFile(path, buffer.toByteArray())
+                val staged = Files.createTempFile(path.parent, "players-", ".bson.tmp")
+                try {
+                    FileChannel.open(staged, WRITE).use { channel ->
+                        buffer.pipe(Channels.newOutputStream(channel))
+                        channel.force(true)
+                    }
+                    replaceFile(staged, path)
+                } finally {
+                    Files.deleteIfExists(staged)
+                }
             }
             true
         } catch (failure: Exception) {
