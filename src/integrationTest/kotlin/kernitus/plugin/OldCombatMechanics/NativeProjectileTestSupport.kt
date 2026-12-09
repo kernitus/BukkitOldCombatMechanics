@@ -54,6 +54,13 @@ internal fun useProjectileItem(
                 types[2].isEnum && types[2].enumConstants.size == 2 && method.returnType != Void.TYPE
         }
     val hand = use.parameterTypes[2].enumConstants[if (offHand) 1 else 0]
+    captureNativeTestProjectiles(player) { use.invoke(stack, world, handle, hand) }
+}
+
+internal fun captureNativeTestProjectiles(
+    player: Player,
+    launch: () -> Unit,
+) {
     capturedProjectiles.removeAll { it.isDead }
     val listener = object : Listener {}
     Bukkit.getPluginManager().registerEvent(
@@ -67,7 +74,7 @@ internal fun useProjectileItem(
         JavaPlugin.getPlugin(OCMTestMain::class.java),
     )
     try {
-        use.invoke(stack, world, handle, hand)
+        launch()
     } finally {
         HandlerList.unregisterAll(listener)
     }

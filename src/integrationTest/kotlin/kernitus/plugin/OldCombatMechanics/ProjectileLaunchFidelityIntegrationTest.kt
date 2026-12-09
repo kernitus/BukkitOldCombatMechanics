@@ -425,6 +425,38 @@ class ProjectileLaunchFidelityIntegrationTest :
                 assertVector(last.location.toVector(), checkNotNull(incomingPosition))
             }
 
+        val pearlCooldownEvent =
+            runCatching { Class.forName("io.papermc.paper.event.player.PlayerItemCooldownEvent") }.isSuccess
+        test("pearl cooldown removal preserves the corrected native pearl and its inventory cost")
+            .config(enabledOrReasonIf = {
+                Enabled(modern && pearlCooldownEvent, "Native throwable attribution or item cooldown event is absent")
+            }) {
+                val pearlModule = "disable-enderpearl-cooldown"
+                configure(listOf(offset, pearlModule))
+                ocm.config.set("$pearlModule.cooldown", 0)
+                ModuleLoader.getConfigurableModule(pearlModule)!!.reload()
+                player.gameMode = GameMode.SURVIVAL
+
+                var nativePearl: Projectile? = null
+                val eventType = checkNotNull(launchType)
+                val getProjectile = eventType.getMethod("getProjectile")
+                listen(eventType, EventPriority.NORMAL) { event ->
+                    val projectile = getProjectile.invoke(event) as Projectile
+                    if (projectile.shooter == player) nativePearl = projectile
+                }
+                val projectile = launch(Material.ENDER_PEARL)
+                (projectile === nativePearl) shouldBe true
+                val yaw = Math.toRadians(player.location.yaw.toDouble())
+                assertVector(
+                    projectile.location.toVector(),
+                    player.location.toVector().add(Vector(-cos(yaw) * 0.16, 1.52, -sin(yaw) * 0.16)),
+                    1e-6,
+                )
+                assertVector(projectile.velocity, checkNotNull(incoming))
+                player.inventory.itemInMainHand.amount shouldBe 15
+                player.getCooldown(Material.ENDER_PEARL) shouldBe 0
+            }
+
         test("plugin-created snowball keeps its explicit position and velocity") {
             val location = player.eyeLocation.clone().add(0.4, 0.2, 0.3)
             val projectile = player.world.spawn(location, Snowball::class.java)
