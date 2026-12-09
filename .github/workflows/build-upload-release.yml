@@ -6,11 +6,12 @@ on:
 
 jobs:
   build:
-    # This permission is still required by the new action
     permissions:
       contents: write
 
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
 
     steps:
     - name: Checkout code
@@ -29,23 +30,10 @@ jobs:
       with:
         gradle-version: wrapper
 
-    - name: Run Spotless Check
-      run: |
-        ./gradlew spotlessCheck
-
-    # Build Step - No changes needed here
     - name: Run Gradle Build
-      run: |
-        if [ "${{ github.event_name }}" == "release" ]; then
-          VERSION=${{ github.event.release.tag_name }}
-          VERSION=${VERSION#v}  # Strip 'v' if present
-          ./gradlew clean build -Pversion=$VERSION
-        else
-          ./gradlew clean build
-        fi
-        
+      run: ./gradlew build "-Pversion=${RELEASE_TAG#v}"
+
     - name: Upload Artifact to GitHub Release
-      if: ${{ github.event_name == 'release' }}
       uses: softprops/action-gh-release@v3
       with:
         # The 'files' input takes a path to the asset(s) you want to upload.
@@ -70,8 +58,7 @@ jobs:
         echo "GAME_VERSIONS=$GAME_VERSIONS" >> "$GITHUB_ENV"
 
     - name: Upload to CurseForge (Bukkit)
-      if: ${{ github.event_name == 'release' }}
-      uses: itsmeow/curseforge-upload@v3
+      uses: itsmeow/curseforge-upload@1493c4408b462f2ad8beb600f09c505e0c158397 # v3.1.2
       with:
         token: ${{ secrets.DBO_UPLOAD_API_TOKEN }}
         project_id: '98233'
@@ -83,9 +70,8 @@ jobs:
         display_name: 'OldCombatMechanics ${{ github.event.release.tag_name }}'
         game_versions: ${{ env.GAME_VERSIONS }}
 
-
     - name: Publish to Hangar
       env:
         HANGAR_API_TOKEN: ${{ secrets.HANGAR_API_TOKEN }}
         HANGAR_CHANGELOG: ${{ github.event.release.body }}
-      run: ./gradlew build publishPluginPublicationToHangar --stacktrace
+      run: ./gradlew publishPluginPublicationToHangar "-Pversion=${RELEASE_TAG#v}" --stacktrace

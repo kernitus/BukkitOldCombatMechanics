@@ -38,6 +38,8 @@ This file holds always-on repository guidance and routing hints. Detailed workfl
 
 ## Build and validation quick reference
 
+- CI verifies the plugin with a single Gradle `build`, which includes Spotless and unit tests. Development builds use `setup-gradle` for caching. During the `--build-cache` trial, compare task cache hits, cache transfer times and total job time across similar pull requests.
+- Download statistics generation uploads a Pages artefact. If deployment fails, rerun the failed deployment job while the artefact is available.
 - Full integration matrix: `./gradlew integrationTest`.
 - Selected versions: `./gradlew integrationTest -PintegrationTestVersions=1.19.2,1.21.11,1.12`.
 - A single-version integration run can use `-PintegrationTestServerJar=build/test-servers/<server>.jar` to exercise a local Paper-compatible server such as Purpur.
