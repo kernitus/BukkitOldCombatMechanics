@@ -15,15 +15,20 @@ import org.bukkit.entity.Player;
 import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.Consumer;
 
 public class UpdateChecker {
+    public static final String NOTIFY_PERMISSION = "oldcombatmechanics.notify";
+
     private final SpigetUpdateChecker updater;
     private final boolean autoDownload;
     private final OCMMain plugin;
 
     public UpdateChecker(OCMMain plugin) {
-        updater = new SpigetUpdateChecker();
+        this(plugin, new SpigetUpdateChecker());
+    }
+
+    public UpdateChecker(OCMMain plugin, SpigetUpdateChecker updater) {
+        this.updater = updater;
         this.plugin = plugin;
         // An empty server update path disables staging. Upgrades must also preserve the plugin config.
         autoDownload = !plugin.getServer().getUpdateFolder().isEmpty()
@@ -39,13 +44,19 @@ public class UpdateChecker {
     }
 
     public void performUpdate(@Nullable Player player) {
-        if (player != null)
-            update(player::sendMessage);
-        else
-            update(Messenger::info);
+        final List<String> messages = checkForUpdate();
+        if (player == null) {
+            messages.forEach(Messenger::info);
+        } else if (!messages.isEmpty() && plugin.isEnabled()) {
+            plugin.getServer().getScheduler().runTask(plugin, () -> {
+                if (player.isOnline() && player.hasPermission(NOTIFY_PERMISSION)) {
+                    messages.forEach(player::sendMessage);
+                }
+            });
+        }
     }
 
-    private void update(Consumer<String> target) {
+    private List<String> checkForUpdate() {
         final List<String> messages = new ArrayList<>();
         if (updater.isUpdateAvailable()) {
             messages.add(ChatColor.BLUE + "An update for OldCombatMechanics to version " + updater.getLatestVersion() + " is available!");
@@ -61,6 +72,6 @@ public class UpdateChecker {
             }
         }
 
-        messages.forEach(target);
+        return messages;
     }
 }

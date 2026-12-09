@@ -9,15 +9,26 @@ package kernitus.plugin.OldCombatMechanics
 import io.kotest.common.ExperimentalKotest
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import kernitus.plugin.OldCombatMechanics.updater.ModuleUpdateChecker
 import kernitus.plugin.OldCombatMechanics.updater.SpigetUpdateChecker
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeout
+import org.bukkit.Bukkit
+import org.bukkit.ChatColor
+import org.bukkit.entity.Player
+import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.plugin.java.JavaPlugin
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.lang.reflect.Proxy
 import java.net.HttpURLConnection
 import java.net.URI
 import java.nio.file.Files
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
 import java.util.zip.CRC32
@@ -162,6 +173,106 @@ class UpdateCheckerIntegrationTest :
                 }
             } finally {
                 check(parent.deleteRecursively())
+            }
+        }
+
+        for (scenario in listOf("still permitted", "permission revoked", "disconnected")) {
+            test("join update notice when player is $scenario") {
+                val remoteChecked = AtomicBoolean()
+                val remoteWasAsync = AtomicBoolean()
+                val permitted = AtomicBoolean(true)
+                val online = AtomicBoolean(true)
+                val finished = CompletableDeferred<Unit>()
+                val messages = mutableListOf<String>()
+                val uuid = UUID.randomUUID()
+                val player =
+                    Player::class.java.cast(
+                        Proxy.newProxyInstance(
+                            Player::class.java.classLoader,
+                            arrayOf(Player::class.java),
+                        ) { _, method, args ->
+                            when (method.name) {
+                                "getUniqueId" -> {
+                                    uuid
+                                }
+
+                                "isOnline" -> {
+                                    Bukkit.isPrimaryThread() shouldBe true
+                                    if (remoteChecked.get()) {
+                                        // This callback runs inside delivery. The next main-thread task
+                                        // can only complete the signal after that delivery has returned.
+                                        Bukkit.getScheduler().runTask(testPlugin, Runnable { finished.complete(Unit) })
+                                    }
+                                    online.get()
+                                }
+
+                                "hasPermission" -> {
+                                    Bukkit.isPrimaryThread() shouldBe true
+                                    args.single() shouldBe "oldcombatmechanics.notify"
+                                    permitted.get()
+                                }
+
+                                "sendMessage" -> {
+                                    Bukkit.isPrimaryThread() shouldBe true
+                                    messages.add(ChatColor.stripColor(args.single() as String)!!)
+                                    null
+                                }
+
+                                else -> {
+                                    error("Unexpected player method ${method.name}")
+                                }
+                            }
+                        },
+                    )
+                val remote =
+                    object : SpigetUpdateChecker() {
+                        override fun isUpdateAvailable(): Boolean {
+                            remoteWasAsync.set(!Bukkit.isPrimaryThread())
+                            if (scenario == "permission revoked") permitted.set(false)
+                            if (scenario == "disconnected") online.set(false)
+                            remoteChecked.set(true)
+                            return true
+                        }
+
+                        override fun getLatestVersion() = "9.0.0"
+
+                        override fun getUpdateURL() = "https://example.invalid/update"
+
+                        override fun downloadLatestVersion(
+                            updateFolderFile: File,
+                            fileName: String,
+                        ): Boolean = error("Update notice should only provide a manual download link")
+                    }
+                val autoUpdatePath = "update-checker.auto-update"
+                val forceUpgradePath = "force-below-1-18-1-config-upgrade"
+                val previousAutoUpdate = ocm.config.get(autoUpdatePath)
+                val previousForceUpgrade = ocm.config.get(forceUpgradePath)
+                val checker =
+                    try {
+                        // When a fixture disables the server's update directory, its policy must
+                        // take precedence over OCM's auto-update setting.
+                        ocm.config.set(autoUpdatePath, ocm.server.updateFolder.isEmpty())
+                        ocm.config.set(forceUpgradePath, true)
+                        UpdateChecker(ocm, remote)
+                    } finally {
+                        ocm.config.set(autoUpdatePath, previousAutoUpdate)
+                        ocm.config.set(forceUpgradePath, previousForceUpgrade)
+                    }
+                val module = ModuleUpdateChecker(ocm) { checker }
+
+                module.onPlayerLogin(PlayerJoinEvent(player, ""))
+                withTimeout(10_000) { finished.await() }
+
+                remoteWasAsync.get() shouldBe true
+                messages shouldBe
+                    if (scenario == "still permitted") {
+                        listOf(
+                            "An update for OldCombatMechanics to version 9.0.0 is available!",
+                            "Click here to download it: https://example.invalid/update",
+                        )
+                    } else {
+                        emptyList()
+                    }
             }
         }
     })

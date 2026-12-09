@@ -13,17 +13,27 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.player.PlayerJoinEvent;
 
+import java.util.function.Supplier;
+
 public class ModuleUpdateChecker extends OCMModule {
+    private final Supplier<UpdateChecker> updater;
 
     public ModuleUpdateChecker(OCMMain plugin) {
+        this(plugin, () -> new UpdateChecker(plugin));
+    }
+
+    public ModuleUpdateChecker(OCMMain plugin, Supplier<UpdateChecker> updater) {
         super(plugin, "update-checker");
+        this.updater = updater;
     }
 
     @EventHandler
     public void onPlayerLogin(PlayerJoinEvent e) {
         final Player player = e.getPlayer();
-        if (player.hasPermission("OldCombatMechanics.notify"))
+        if (isEnabled(player) && player.hasPermission(UpdateChecker.NOTIFY_PERMISSION)) {
+            final UpdateChecker checker = updater.get();
             Bukkit.getScheduler().runTaskLaterAsynchronously(plugin,
-                    () -> new UpdateChecker(plugin).performUpdate(), 20L);
+                    () -> checker.performUpdate(player), 20L);
+        }
     }
 }
