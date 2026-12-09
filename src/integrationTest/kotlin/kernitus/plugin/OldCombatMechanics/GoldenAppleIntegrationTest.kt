@@ -318,6 +318,21 @@ class GoldenAppleIntegrationTest :
                 }
             }
 
+            test("a second enchanted apple is blocked even without a previous normal apple") {
+                withConfig {
+                    clockField.set(module, initialClock)
+                    ocm.config.set("old-golden-apples.cooldown.normal", 60)
+                    ocm.config.set("old-golden-apples.cooldown.enchanted", 90)
+                    ocm.config.set("old-golden-apples.cooldown.is-shared", false)
+                    module.reload()
+                    callConsume(enchantedAppleItem()).isCancelled shouldBe false
+                    callConsume(enchantedAppleItem()).isCancelled shouldBe true
+                    module.getGappleCooldown(player.uniqueId) shouldBe 0
+                    module.getNappleCooldown(player.uniqueId) shouldBe 90
+                    callConsume(ItemStack(Material.GOLDEN_APPLE)).isCancelled shouldBe false
+                }
+            }
+
             test("both cooldown getters use the accepted timestamp in shared mode") {
                 withConfig {
                     clockField.set(module, initialClock)

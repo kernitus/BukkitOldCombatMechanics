@@ -169,7 +169,7 @@ public class ModuleGoldenApple extends OCMModule {
             Instant current;
             final String message;
 
-            if (consumedMaterial == Material.GOLDEN_APPLE) {
+            if (!isEnchantedGoldenApple(originalItem)) {
                 baseCooldown = cooldown.normal;
                 current = le.lastNormalEaten;
                 message = normalCooldownMessage;
