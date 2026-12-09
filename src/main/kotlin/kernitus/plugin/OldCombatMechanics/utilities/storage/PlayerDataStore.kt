@@ -79,6 +79,11 @@ internal class PlayerDataStore(
         }
     }
 
+    fun getModesetForWorld(
+        playerId: UUID,
+        worldId: UUID,
+    ): String? = players[playerId]?.getModesetForWorld(worldId)
+
     fun scheduleSave() {
         synchronized(stateLock) { scheduleSaveLocked() }
     }

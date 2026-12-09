@@ -75,5 +75,11 @@ object PlayerStorage {
         activeStore().setPlayerData(uuid, playerData)
     }
 
+    @JvmStatic
+    fun getModesetForWorld(
+        playerId: UUID,
+        worldId: UUID,
+    ): String? = activeStore().getModesetForWorld(playerId, worldId)
+
     private fun activeStore(): PlayerDataStore = checkNotNull(store) { "Player storage has not been initialised" }
 }

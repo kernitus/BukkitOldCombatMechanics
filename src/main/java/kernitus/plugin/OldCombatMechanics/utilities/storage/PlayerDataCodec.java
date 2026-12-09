@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.UUID;
 
 public class PlayerDataCodec implements Codec<PlayerData> {
+    private static final DocumentCodec DOCUMENT_CODEC = new DocumentCodec();
 
     @Override
     public void encode(BsonWriter writer, PlayerData value, EncoderContext encoderContext) {
@@ -27,7 +28,7 @@ public class PlayerDataCodec implements Codec<PlayerData> {
             modesetByWorldDoc.put(entry.getKey().toString(), entry.getValue());
         }
         document.put("modesetByWorld", modesetByWorldDoc);
-        new DocumentCodec().encode(writer, document, encoderContext);
+        DOCUMENT_CODEC.encode(writer, document, encoderContext);
     }
 
     @Override
@@ -37,7 +38,7 @@ public class PlayerDataCodec implements Codec<PlayerData> {
 
     @Override
     public PlayerData decode(BsonReader reader, DecoderContext decoderContext) {
-        final Document document = new DocumentCodec().decode(reader, decoderContext);
+        final Document document = DOCUMENT_CODEC.decode(reader, decoderContext);
         return PlayerData.fromDocument(document);
     }
 }

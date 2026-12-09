@@ -8,13 +8,13 @@ package kernitus.plugin.OldCombatMechanics.utilities.storage
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
-import org.bson.BsonBinaryReader
+import org.bson.BsonBinaryWriter
 import org.bson.Document
-import org.bson.codecs.DecoderContext
 import org.bson.codecs.DocumentCodec
+import org.bson.codecs.EncoderContext
+import org.bson.io.BasicOutputBuffer
 import java.io.IOException
 import java.io.UncheckedIOException
-import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
@@ -49,6 +49,46 @@ class PlayerDataStoreTest :
                     readModeset(path, player, world) shouldBe "old"
                 }
                 writes shouldBe 1
+            }
+        }
+
+        "reads old BSON records directly and keeps mutable copies away from persisted state" {
+            withDataFile { path ->
+                val otherWorld = UUID.randomUUID()
+                val document =
+                    Document(
+                        player.toString(),
+                        Document(
+                            "modesetByWorld",
+                            Document(world.toString(), "old").append(otherWorld.toString(), "new"),
+                        ),
+                    )
+                BasicOutputBuffer().use { buffer ->
+                    BsonBinaryWriter(buffer).use { writer ->
+                        DocumentCodec().encode(
+                            writer,
+                            document,
+                            EncoderContext.builder().isEncodingCollectibleDocument(true).build(),
+                        )
+                    }
+                    Files.write(path, buffer.toByteArray())
+                }
+                val scheduler = SaveScheduler()
+                PlayerDataStore(path, scheduler::schedule, ::unexpectedFailure).use { store ->
+                    store.getModesetForWorld(player, world) shouldBe "old"
+                    store.getModesetForWorld(player, otherWorld) shouldBe "new"
+                    store.getModesetForWorld(UUID.randomUUID(), world) shouldBe null
+                    scheduler.submitted shouldBe 0
+
+                    val copy = store.getPlayerData(player)
+                    copy.clearModesetForWorld(world)
+                    store.getModesetForWorld(player, world) shouldBe "old"
+                    store.setPlayerData(player, copy)
+                    copy.clearModesetForWorld(otherWorld)
+                    store.getModesetForWorld(player, otherWorld) shouldBe "new"
+                }
+                readModeset(path, player, world) shouldBe null
+                readModeset(path, player, otherWorld) shouldBe "new"
             }
         }
 
@@ -204,10 +244,8 @@ private fun readModeset(
     player: UUID,
     world: UUID,
 ): String? =
-    BsonBinaryReader(ByteBuffer.wrap(Files.readAllBytes(path))).use { reader ->
-        val records = DocumentCodec().decode(reader, DecoderContext.builder().build())
-        val record = records[player.toString()] as? Document
-        record?.let { PlayerData.fromDocument(it).getModesetForWorld(world) }
+    PlayerDataStore(path, { error("Read should never schedule a save") }, ::unexpectedFailure).use {
+        it.getModesetForWorld(player, world)
     }
 
 private fun unexpectedFailure(failure: Exception): Nothing =
