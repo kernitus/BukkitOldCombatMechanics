@@ -199,10 +199,15 @@ public class Config {
                 alwaysEnabledModules, disabledModules, readWorlds(config));
     }
 
-    private static Set<String> readModuleList(ConfigurationSection config, String path) {
-        return config.getStringList(path).stream()
-                .map(Config::normaliseModuleName)
-                .collect(Collectors.toCollection(LinkedHashSet::new));
+    public static Set<String> readModuleList(ConfigurationSection config, String path) {
+        final Set<String> modules = new LinkedHashSet<>();
+        for (String entry : config.getStringList(path)) {
+            final String name = normaliseModuleName(entry);
+            if (!modules.add(name)) {
+                throw new IllegalStateException("Invalid module assignment configuration: duplicate " + name + " in " + path);
+            }
+        }
+        return modules;
     }
 
     private static Map<UUID, Set<String>> readWorlds(FileConfiguration config) {

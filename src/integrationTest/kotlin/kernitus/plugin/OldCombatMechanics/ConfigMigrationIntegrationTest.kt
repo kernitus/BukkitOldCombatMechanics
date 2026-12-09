@@ -24,6 +24,7 @@ import org.bukkit.event.HandlerList
 import org.bukkit.plugin.java.JavaPlugin
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.Callable
 
 @OptIn(ExperimentalKotest::class)
@@ -430,6 +431,24 @@ class ConfigMigrationIntegrationTest :
                     HandlerList.getRegisteredListeners(ocm).any {
                         it.listener is ModuleFishingRodVelocity
                     } shouldBe false
+                }
+            }
+        }
+
+        for (path in listOf("always_enabled_modules", "disabled_modules", "modesets.old")) {
+            test("reload rejects duplicate module entries in $path regardless of case") {
+                runSync {
+                    withConfigFile {
+                        val file = File(ocm.dataFolder, "config.yml")
+                        val config = YamlConfiguration.loadConfiguration(file)
+                        val entries = config.getStringList(path)
+                        config.set(path, entries + entries.first().uppercase(Locale.ROOT))
+                        config.save(file)
+
+                        val failure = shouldThrow<IllegalStateException> { Config.reload() }
+                        check(failure.message.orEmpty().contains(path))
+                        ocm.config.getStringList(path) shouldBe entries
+                    }
                 }
             }
         }

@@ -6,6 +6,7 @@
 package kernitus.plugin.OldCombatMechanics;
 
 import kernitus.plugin.OldCombatMechanics.utilities.CompatibilityCapabilities;
+import kernitus.plugin.OldCombatMechanics.utilities.Config;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -198,12 +199,9 @@ public class OCMConfigHandler {
         final ConfigurationSection modes = config.getConfigurationSection("modesets");
         if (modes != null) modes.getKeys(false).forEach(name -> lists.put("modesets." + name, "modesets"));
         for (Map.Entry<String, String> list : lists.entrySet()) {
-            final Set<String> seen = new HashSet<>();
-            for (String entry : config.getStringList(list.getKey())) {
-                final String name = entry.toLowerCase(Locale.ROOT);
+            for (String name : Config.readModuleList(config, list.getKey())) {
                 final String category = assigned.putIfAbsent(name, list.getValue());
-                if (!seen.add(name) || internalModules.contains(name)
-                        || (category != null && !category.equals(list.getValue()))) {
+                if (internalModules.contains(name) || (category != null && !category.equals(list.getValue()))) {
                     throw new IllegalStateException("Invalid module assignment configuration: " + name + " in " + list.getKey());
                 }
             }
