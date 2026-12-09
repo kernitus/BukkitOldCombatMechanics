@@ -11,6 +11,7 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.core.test.Enabled
 import io.kotest.matchers.shouldBe
 import kernitus.plugin.OldCombatMechanics.module.ModuleDisableOffHand
+import kernitus.plugin.OldCombatMechanics.utilities.Config
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.getPlayerData
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.setPlayerData
 import org.bukkit.Bukkit
@@ -39,17 +40,15 @@ class DisableOffhandIntegrationTest :
                 .firstOrNull() ?: error("ModuleDisableOffHand not registered")
 
         val ocm = JavaPlugin.getPlugin(OCMMain::class.java)
-        val configPaths = listOf("disable-offhand.whitelist", "disable-offhand.items", "disable-offhand.denied-message")
+        val configPaths =
+            listOf(
+                "always_enabled_modules",
+                "disabled_modules",
+                "disable-offhand.whitelist",
+                "disable-offhand.items",
+                "disable-offhand.denied-message",
+            )
         var savedConfig = emptyMap<String, Any?>()
-
-        fun cachedSet(name: String): MutableSet<String> {
-            val field = kernitus.plugin.OldCombatMechanics.utilities.Config::class.java.getDeclaredField(name)
-            field.isAccessible = true
-            @Suppress("UNCHECKED_CAST")
-            return field.get(null) as MutableSet<String>
-        }
-        var savedAlways = emptySet<String>()
-        var savedDisabled = emptySet<String>()
 
         lateinit var player: Player
         lateinit var fakePlayer: FakePlayer
@@ -98,8 +97,6 @@ class DisableOffhandIntegrationTest :
 
         beforeTest {
             runSync {
-                savedAlways = cachedSet("alwaysEnabledModules").toSet()
-                savedDisabled = cachedSet("disabledModules").toSet()
                 savedConfig = configPaths.associateWith { ocm.config.get(it) }
                 player.closeInventory()
                 player.setItemOnCursor(ItemStack(Material.AIR))
@@ -114,16 +111,9 @@ class DisableOffhandIntegrationTest :
             runSync {
                 player.setItemOnCursor(ItemStack(Material.AIR))
                 player.closeInventory()
-                cachedSet("alwaysEnabledModules").apply {
-                    clear()
-                    addAll(savedAlways)
-                }
-                cachedSet("disabledModules").apply {
-                    clear()
-                    addAll(savedDisabled)
-                }
                 savedConfig.forEach { (path, value) -> ocm.config.set(path, value) }
-                module.reload()
+                ocm.saveConfig()
+                Config.reload()
             }
         }
 
@@ -131,13 +121,17 @@ class DisableOffhandIntegrationTest :
             whitelist: Boolean,
             items: List<String> = listOf("GOLDEN_APPLE"),
         ) {
-            cachedSet("disabledModules").remove("disable-offhand")
-            cachedSet("alwaysEnabledModules").add("disable-offhand")
-            module.isEnabled(player) shouldBe true
+            ocm.config.set("disabled_modules", ocm.config.getStringList("disabled_modules") - "disable-offhand")
+            ocm.config.set(
+                "always_enabled_modules",
+                ocm.config.getStringList("always_enabled_modules") + "disable-offhand",
+            )
             ocm.config.set("disable-offhand.whitelist", whitelist)
             ocm.config.set("disable-offhand.items", items)
             ocm.config.set("disable-offhand.denied-message", "")
-            module.reload()
+            ocm.saveConfig()
+            Config.reload()
+            module.isEnabled(player) shouldBe true
         }
 
         val swapOffhand = ClickType.values().firstOrNull { it.name == "SWAP_OFFHAND" }
@@ -234,8 +228,13 @@ class DisableOffhandIntegrationTest :
         }) {
             runSync {
                 configure(false)
-                cachedSet("alwaysEnabledModules").remove("disable-offhand")
-                cachedSet("disabledModules").add("disable-offhand")
+                ocm.config.set(
+                    "always_enabled_modules",
+                    ocm.config.getStringList("always_enabled_modules") - "disable-offhand",
+                )
+                ocm.config.set("disabled_modules", ocm.config.getStringList("disabled_modules") + "disable-offhand")
+                ocm.saveConfig()
+                Config.reload()
                 module.isEnabled(player) shouldBe false
                 setViewItem(36, ItemStack(Material.GOLDEN_APPLE))
                 click(36, checkNotNull(swapOffhand), InventoryAction.HOTBAR_SWAP).isCancelled shouldBe false

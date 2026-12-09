@@ -12,11 +12,13 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
+import kernitus.plugin.OldCombatMechanics.module.ModuleFishingRodVelocity
 import kernitus.plugin.OldCombatMechanics.utilities.Config
 import kernitus.plugin.OldCombatMechanics.utilities.damage.WeaponDamages
 import org.bukkit.Bukkit
 import org.bukkit.Material
 import org.bukkit.configuration.file.YamlConfiguration
+import org.bukkit.event.HandlerList
 import org.bukkit.plugin.java.JavaPlugin
 import java.io.File
 import java.io.IOException
@@ -285,6 +287,60 @@ class ConfigMigrationIntegrationTest :
                     backup.readText() shouldBe originalFile
                     ocm.config.getInt("config-version") shouldBe currentVersion
                     WeaponDamages.getDamage(Material.DIAMOND_SWORD) shouldBe 12.5
+                }
+            }
+        }
+
+        test("rejected reload keeps the last config, module behaviour and world rules") {
+            runSync {
+                withConfigFile {
+                    val configFile = File(ocm.dataFolder, "config.yml")
+                    val world = Bukkit.getWorlds().first()
+                    val config = YamlConfiguration.loadConfiguration(configFile)
+                    config.set("worlds.${world.name}", listOf("old"))
+                    config.save(configFile)
+                    Config.reload()
+
+                    val activePrefix = ocm.config.getString("message-prefix")
+                    val activeDamage = WeaponDamages.getDamage(Material.DIAMOND_SWORD)
+                    val registered =
+                        HandlerList.getRegisteredListeners(ocm).filter {
+                            it.listener is ModuleFishingRodVelocity
+                        }
+                    registered.isNotEmpty() shouldBe true
+                    Config.moduleEnabled("fishing-rod-velocity") shouldBe true
+
+                    config.set("message-prefix", "rejected")
+                    config.set("old-tool-damage.damages.DIAMOND_SWORD", 25)
+                    config.set("worlds.${world.name}", listOf("new"))
+                    config.set("disabled_modules", config.getStringList("disabled_modules") + "fishing-rod-velocity")
+                    config.save(configFile)
+                    shouldThrow<IllegalStateException> { ocm.reloadConfig() }
+
+                    ocm.config.getString("message-prefix") shouldBe activePrefix
+                    WeaponDamages.getDamage(Material.DIAMOND_SWORD) shouldBe activeDamage
+                    Config.getAllowedModesets(world) shouldBe setOf("old")
+                    Config.moduleEnabled("fishing-rod-velocity") shouldBe true
+                    HandlerList
+                        .getRegisteredListeners(ocm)
+                        .filter {
+                            it.listener is ModuleFishingRodVelocity
+                        }.toSet() shouldBe registered.toSet()
+
+                    config.set(
+                        "always_enabled_modules",
+                        config.getStringList("always_enabled_modules") - "fishing-rod-velocity",
+                    )
+                    config.save(configFile)
+                    ocm.reloadConfig()
+
+                    ocm.config.getString("message-prefix") shouldBe "rejected"
+                    WeaponDamages.getDamage(Material.DIAMOND_SWORD) shouldBe 25.0
+                    Config.getAllowedModesets(world) shouldBe setOf("new")
+                    Config.moduleEnabled("fishing-rod-velocity") shouldBe false
+                    HandlerList.getRegisteredListeners(ocm).any {
+                        it.listener is ModuleFishingRodVelocity
+                    } shouldBe false
                 }
             }
         }

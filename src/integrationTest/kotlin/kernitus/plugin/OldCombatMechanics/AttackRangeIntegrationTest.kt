@@ -12,6 +12,7 @@ import io.kotest.matchers.doubles.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import kernitus.plugin.OldCombatMechanics.module.ModuleAttackRange
+import kernitus.plugin.OldCombatMechanics.utilities.Config
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Location
@@ -95,15 +96,8 @@ class AttackRangeIntegrationTest :
             val alwaysOrig = ocm.config.getStringList("always_enabled_modules").toMutableList()
             val maxOrig = ocm.config.getDouble("attack-range.max-range")
             val marginOrig = ocm.config.getDouble("attack-range.hitbox-margin")
-
-            fun cachedSet(field: String): MutableSet<String> {
-                val f = kernitus.plugin.OldCombatMechanics.utilities.Config::class.java.getDeclaredField(field)
-                f.isAccessible = true
-                @Suppress("UNCHECKED_CAST")
-                return f.get(null) as MutableSet<String>
-            }
-            val cachedDisabledOrig = cachedSet("disabledModules").toSet()
-            val cachedAlwaysOrig = cachedSet("alwaysEnabledModules").toSet()
+            val tooltipPath = "old-tool-damage.tooltip.enabled"
+            val tooltipOrig = ocm.config.get(tooltipPath)
 
             try {
                 // Update lists
@@ -119,21 +113,14 @@ class AttackRangeIntegrationTest :
                 ocm.config.set("disabled_modules", disabled)
                 ocm.config.set("always_enabled_modules", always)
 
-                cachedSet("disabledModules").apply {
-                    clear()
-                    addAll(disabled.map { it.lowercase() })
-                }
-                cachedSet("alwaysEnabledModules").apply {
-                    clear()
-                    addAll(always.map { it.lowercase() })
-                }
-
                 // Config tweaks
                 ocm.config.set("attack-range.max-range", maxRange)
                 ocm.config.set("attack-range.hitbox-margin", margin)
+                // This fixture compares whole item stacks after range ownership ends.
+                ocm.config.set(tooltipPath, false)
 
-                attackRangeModule?.reload()
-                ModuleLoader.toggleModules()
+                ocm.saveConfig()
+                Config.reload()
 
                 block()
             } finally {
@@ -142,18 +129,10 @@ class AttackRangeIntegrationTest :
                 ocm.config.set("always_enabled_modules", alwaysOrig)
                 ocm.config.set("attack-range.max-range", maxOrig)
                 ocm.config.set("attack-range.hitbox-margin", marginOrig)
+                ocm.config.set(tooltipPath, tooltipOrig)
 
-                cachedSet("disabledModules").apply {
-                    clear()
-                    addAll(cachedDisabledOrig)
-                }
-                cachedSet("alwaysEnabledModules").apply {
-                    clear()
-                    addAll(cachedAlwaysOrig)
-                }
-
-                attackRangeModule?.reload()
-                ModuleLoader.toggleModules()
+                ocm.saveConfig()
+                Config.reload()
             }
         }
 

@@ -30,6 +30,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 public class OCMConfigHandler {
@@ -40,7 +41,7 @@ public class OCMConfigHandler {
         this.plugin = instance;
     }
 
-    public YamlConfiguration loadConfig() {
+    public <T> T loadConfig(Function<YamlConfiguration, T> validate) {
         final File configFile = getFile(CONFIG_NAME);
         setupConfigIfNotPresent();
 
@@ -50,16 +51,17 @@ public class OCMConfigHandler {
             candidate.load(configFile);
             if (candidate.getInt("config-version") == defaults.getInt("config-version")) {
                 candidate.setDefaults(defaults);
-                return candidate;
+                return validate.apply(candidate);
             }
 
-            return upgradeConfig(configFile.toPath(), candidate, defaults);
+            return upgradeConfig(configFile.toPath(), candidate, defaults, validate);
         } catch (IOException | InvalidConfigurationException e) {
             throw new IllegalStateException("Could not load or upgrade " + configFile, e);
         }
     }
 
-    private YamlConfiguration upgradeConfig(Path path, YamlConfiguration oldConfig, YamlConfiguration defaults)
+    private <T> T upgradeConfig(Path path, YamlConfiguration oldConfig, YamlConfiguration defaults,
+                                Function<YamlConfiguration, T> validate)
             throws IOException, InvalidConfigurationException {
         final boolean legacyToggles = ModuleLoader.getModules().stream()
                 .anyMatch(module -> oldConfig.contains(module.getConfigName() + ".enabled"))
@@ -78,6 +80,7 @@ public class OCMConfigHandler {
         } else {
             upgraded = defaults;
         }
+        final T result = validate.apply(upgraded);
 
         final Path backup = getFile("config-backup.yml").toPath();
         final Path staged = Files.createTempFile(path.getParent(), "config-", ".tmp");
@@ -102,7 +105,7 @@ public class OCMConfigHandler {
         }
 
         plugin.getLogger().info("Config has been updated. A backup of your old config is available at config-backup.yml");
-        return upgraded;
+        return result;
     }
 
     private InputStream getDefaultResource() {
