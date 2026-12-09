@@ -48,7 +48,7 @@ This file holds always-on repository guidance and routing hints. Detailed workfl
 - Java toolchain override example: `ORG_GRADLE_JAVA_INSTALLATIONS_PATHS=/path/to/jdk8:/path/to/jdk17:/path/to/jdk25 ./gradlew integrationTest`.
 - `checkTestResults<version>` fails the build if `plugins/OldCombatMechanicsTest/test-results.txt` is missing or not `PASS`.
 - Multiple `kotest.filter.specs` alternatives must use a single regex, for example `*(First|Second)IntegrationTest`; comma-separated filters intersect in the active Kotest runner and can select zero tests. Require parsed test counts before accepting a filtered run.
-- `KotestRunner` writes a compact `plugins/OldCombatMechanicsTest/test-failures.txt` summary for CI-friendly failure triage.
+- Integration and API smoke servers bind to loopback. `KotestRunner` writes a compact `plugins/OldCombatMechanicsTest/test-failures.txt` summary for CI-friendly failure triage.
 
 ## Skill selection guide
 

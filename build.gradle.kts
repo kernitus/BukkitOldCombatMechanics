@@ -624,6 +624,7 @@ for (version in integrationTestVersions) {
         tasks.register<WriteProperties>("writeProperties$suffix") {
             encoding = "UTF-8"
             property("online-mode", false)
+            property("server-ip", "127.0.0.1")
             destinationFile.set(runDir.resolve("server.properties"))
         }
 
@@ -915,6 +916,7 @@ val apiSmokeWritePropertiesTask =
     tasks.register<WriteProperties>("writeApiSmokeProperties$apiSmokeTestSuffix") {
         encoding = "UTF-8"
         property("online-mode", false)
+        property("server-ip", "127.0.0.1")
         destinationFile.set(apiSmokeRunDir.resolve("server.properties"))
     }
 
