@@ -12,6 +12,7 @@ import com.github.retrooper.packetevents.event.PacketListenerAbstract
 import com.github.retrooper.packetevents.event.PacketListenerCommon
 import com.github.retrooper.packetevents.event.PacketSendEvent
 import com.github.retrooper.packetevents.manager.player.PlayerManager
+import com.github.retrooper.packetevents.netty.buffer.ByteBufHelper
 import com.github.retrooper.packetevents.protocol.packettype.PacketType
 import com.github.retrooper.packetevents.protocol.packettype.PacketTypeCommon
 import com.github.retrooper.packetevents.protocol.particle.Particle
@@ -21,6 +22,7 @@ import com.github.retrooper.packetevents.protocol.player.ClientVersion
 import com.github.retrooper.packetevents.protocol.player.User
 import com.github.retrooper.packetevents.protocol.sound.Sound
 import com.github.retrooper.packetevents.resources.ResourceLocation
+import com.github.retrooper.packetevents.wrapper.PacketWrapper
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerParticle
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSoundEffect
 import io.github.retrooper.packetevents.factory.spigot.SpigotPacketEventsBuilder
@@ -107,7 +109,13 @@ class PacketEventsBackend(
             enabled,
             { it == PacketType.Play.Server.NAMED_SOUND_EFFECT || it == PacketType.Play.Server.SOUND_EFFECT },
         ) { player, packet ->
-            val name = WrapperPlayServerSoundEffect(packet).sound?.soundId ?: return@listener
+            val name =
+                if (packet.packetType == PacketType.Play.Server.NAMED_SOUND_EFFECT) {
+                    // The legacy named packet starts with an identifier. Leave its reader index for other listeners.
+                    PacketWrapper.createUniversalPacketWrapper(ByteBufHelper.duplicate(packet.byteBuf)).readIdentifier()
+                } else {
+                    WrapperPlayServerSoundEffect(packet).sound?.soundId ?: return@listener
+                }
             if (blockSound.test(player, name.toString())) packet.isCancelled = true
         }
 
@@ -199,6 +207,15 @@ class PacketEventsBackend(
         lookup.findStaticGetter(serverPacketType, "SOUND_EFFECT", serverPacketType)
         lookup.findStaticGetter(serverPacketType, "PARTICLE", serverPacketType)
 
+        method(send, "getByteBuf", Any::class.java)
+        val wrapper = PacketWrapper::class.java
+        lookup.findStatic(
+            ByteBufHelper::class.java,
+            "duplicate",
+            MethodType.methodType(Any::class.java, Any::class.java),
+        )
+        lookup.findStatic(wrapper, "createUniversalPacketWrapper", MethodType.methodType(wrapper, Any::class.java))
+        method(wrapper, "readIdentifier", ResourceLocation::class.java)
         val sound = WrapperPlayServerSoundEffect::class.java
         sound.getConstructor(send)
         method(sound, "getSound", Sound::class.java)

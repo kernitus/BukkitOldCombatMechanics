@@ -179,6 +179,41 @@ class PacketCancellationIntegrationTest :
             }
         }
 
+        fun sendLegacyNamedSound(
+            player: Player,
+            sound: String,
+        ): Boolean {
+            val api = PacketEvents.getAPI()
+            val channel = checkNotNull(api.playerManager.getChannel(player))
+            val version = ServerVersion.V_1_19_2
+            val user =
+                User(
+                    channel,
+                    ConnectionState.PLAY,
+                    version.toClientVersion(),
+                    UserProfile(player.uniqueId, player.name),
+                )
+            val type = PacketType.Play.Server.NAMED_SOUND_EFFECT
+            val buffer = api.nettyManager.byteBufAllocationOperator.buffer()
+            try {
+                // A 1.19.2 custom sound has an identifier, category, fixed-point position, volume, pitch and seed.
+                PacketWrapper.createUniversalPacketWrapper(buffer, version).apply {
+                    writeString(sound)
+                    writeVarInt(0)
+                    repeat(3) { writeInt(0) }
+                    writeFloat(1f)
+                    writeFloat(1f)
+                    writeLong(0)
+                }
+                val event =
+                    createPacketSendEvent(type.getId(user.clientVersion), type, version, channel, user, player, buffer)
+                api.eventManager.callEvent(event)
+                return event.isCancelled
+            } finally {
+                ByteBufHelper.release(buffer)
+            }
+        }
+
         test("reload toggles cancellation for sweep particles while ordinary particles pass") {
             val (fake, player) = runSync { spawnFakePlayer() }
             try {
@@ -222,6 +257,8 @@ class PacketCancellationIntegrationTest :
                         0.71f,
                     )
                 withModuleState("disable-attack-sounds", enabled = true) {
+                    sendLegacyNamedSound(player, "example:bell") shouldBe false
+                    sendLegacyNamedSound(player, "minecraft:entity.player.attack.strong") shouldBe true
                     runPacketThroughPacketEvents(player, attackPacket()) shouldBe true
                     val levelUpPacket =
                         WrapperPlayServerSoundEffect(
