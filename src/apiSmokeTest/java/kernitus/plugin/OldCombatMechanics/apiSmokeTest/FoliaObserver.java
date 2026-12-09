@@ -70,9 +70,16 @@ public final class FoliaObserver extends JavaPlugin implements Listener {
       require(ocm.isEnabled(), "OldCombatMechanics did not enable");
       require(ocm.getPacketSupport().isReady(), "PacketEvents failed to initialise");
       final Plugin standalonePackets = Bukkit.getPluginManager().getPlugin("packetevents");
-      require(
-          ocm.getPacketSupport().getProviderPlugin() == standalonePackets,
-          "Unexpected PacketEvents backend");
+      final Plugin provider = ocm.getPacketSupport().getProviderPlugin();
+      if (Boolean.getBoolean("ocm.folia.standalonePackets")) {
+        require(
+            standalonePackets != null
+                && standalonePackets.isEnabled()
+                && provider == standalonePackets,
+            "OCM did not select the requested standalone PacketEvents plugin");
+      } else {
+        require(provider == null, "OCM did not select bundled PacketEvents");
+      }
       if (players != null) getLogger().info("Waiting for OCMFoliaLow and OCMFoliaHigh to join");
       final World world = Bukkit.getWorlds().get(0);
       prepareFight(world, -128, LOW_DAMAGE)
@@ -94,27 +101,7 @@ public final class FoliaObserver extends JavaPlugin implements Listener {
                   players == null
                       ? CompletableFuture.completedFuture(null)
                       : players.equipSwords(firstFight.player, secondFight.player))
-          .thenCompose(
-              ignored ->
-                  globally(
-                      () -> {
-                        if (attackFailure.get() != null) {
-                          throw new AssertionError(
-                              "Native damage callback failed", attackFailure.get());
-                        }
-                        require(overlappingAttacks.get() == 2, "Two damage events did not overlap");
-                        checkOverlap = false;
-                        if (players != null) players.configure(ocm, firstFight, secondFight);
-                        require(
-                            Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "ocm reload"),
-                            "OCM reload command was unavailable");
-                        require(ocm.isEnabled(), "OCM disabled itself on reload");
-                      }))
-          .thenCompose(
-              ignored ->
-                  players == null
-                      ? attackInBothRegions()
-                      : players.verifyReload(firstFight.player, secondFight.player))
+          .thenCompose(ignored -> reload(ocm))
           .thenCompose(ignored -> shootArrow())
           .thenCompose(
               ignored ->
@@ -169,6 +156,59 @@ public final class FoliaObserver extends JavaPlugin implements Listener {
     } catch (Throwable failure) {
       complete(failure);
     }
+  }
+
+  private CompletableFuture<Void> reload(OCMMain ocm) {
+    final int newMobDelay = firstFight.initialMobDelay == 7 ? 11 : 7;
+    return globally(
+            () -> {
+              if (attackFailure.get() != null)
+                throw new AssertionError("Native damage callback failed", attackFailure.get());
+              require(overlappingAttacks.get() == 2, "Two damage events did not overlap");
+              checkOverlap = false;
+              if (players == null) {
+                require(
+                    secondFight.initialMobDelay != newMobDelay,
+                    "Second cow already has the requested immunity");
+                ocm.getConfig().set("attack-frequency.mobDelay", newMobDelay);
+                ocm.saveConfig();
+              } else {
+                players.configure(ocm, firstFight, secondFight);
+              }
+              require(
+                  Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "ocm reload"),
+                  "OCM reload command was unavailable");
+            })
+        .thenCompose(
+            ignored -> {
+              if (players != null)
+                return players.verifyReload(firstFight.player, secondFight.player);
+              return CompletableFuture.allOf(
+                      awaitMobDelay(firstFight.target, newMobDelay),
+                      awaitMobDelay(secondFight.target, newMobDelay))
+                  .thenCompose(done -> attackInBothRegions());
+            });
+  }
+
+  private CompletableFuture<Void> awaitMobDelay(Cow target, int expected) {
+    final CompletableFuture<Void> result = new CompletableFuture<>();
+    final Runnable retired =
+        () -> result.completeExceptionally(new AssertionError("Cow retired before reload"));
+    if (target
+            .getScheduler()
+            .runAtFixedRate(
+                this,
+                task -> {
+                  if (target.getMaximumNoDamageTicks() == expected) {
+                    task.cancel();
+                    result.complete(null);
+                  }
+                },
+                retired,
+                1,
+                1)
+        == null) retired.run();
+    return result;
   }
 
   private CompletableFuture<Fight> prepareFight(World world, int chunkX, double damage) {
@@ -340,10 +380,10 @@ public final class FoliaObserver extends JavaPlugin implements Listener {
       Files.createDirectories(getDataFolder().toPath());
       final String result =
           failure == null
-              ? "PASS\nIndependent region damage, reload and native arrow hit\n"
+              ? "PASS\nIndependent region damage and native arrow hit\n"
                   + (players == null
-                      ? "Backend released during plugin disable\n"
-                      : "Native player attack snapshots, live item reconciliation, remote arrow knockback, walking and superseding teleports during cross-region chorus searches, world modesets and quit cleanup\n")
+                      ? "Reload changed mob immunity in both regions. Backend released during plugin disable.\n"
+                      : "Native player attacks, item reconciliation, remote Punch knockback, chorus vetoes and redirection, teleport effects, walking and superseding teleports, world modesets, temporary shield recovery and quit cleanup.\n")
               : "FAIL\n" + failure + "\n";
       Files.write(
           getDataFolder().toPath().resolve("test-results.txt"),
@@ -366,6 +406,7 @@ public final class FoliaObserver extends JavaPlugin implements Listener {
     final Location origin;
     final Husk attacker;
     final Cow target;
+    final int initialMobDelay;
     final double damage;
     Player player;
     float expectedStrength;
@@ -374,6 +415,7 @@ public final class FoliaObserver extends JavaPlugin implements Listener {
       this.origin = origin;
       this.attacker = attacker;
       this.target = target;
+      this.initialMobDelay = target.getMaximumNoDamageTicks();
       this.damage = damage;
     }
   }

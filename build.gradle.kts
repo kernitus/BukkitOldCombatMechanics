@@ -18,6 +18,7 @@ import java.io.Serializable
 import java.net.URI
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.time.Duration
 
 val paperVersions: List<String> =
     (property("paperVersions") as String)
@@ -958,15 +959,21 @@ val foliaThreadConfiguration =
         rename { "paper-global.yml" }
     }
 val foliaPluginFiles = foliaRunDir.resolve("observer-jars")
+val foliaPacketEventsJar = providers.gradleProperty("foliaTestPacketEventsJar").map { file(it) }
 val stageFoliaTestPlugins =
     tasks.register<Sync>("stageFoliaTestPlugins") {
         from(shadowJarTask.flatMap { it.archiveFile }, foliaObserverJar.flatMap { it.archiveFile })
-        providers.gradleProperty("foliaTestPacketEventsJar").orNull?.let { from(file(it)) }
+        foliaPacketEventsJar.orNull?.let {
+            if (!it.isFile) throw GradleException("Folia PacketEvents JAR does not exist or is not a file: $it")
+            from(it)
+        }
         into(foliaPluginFiles)
     }
 val foliaRun =
     tasks.register<RunServer>("runFoliaTestServer") {
         dependsOn(foliaProperties, foliaThreadConfiguration, stageFoliaTestPlugins)
+        // The observer's in-server timeout only starts if its dependencies enable successfully.
+        timeout.set(Duration.ofMinutes(3))
         runDirectory.set(foliaRunDir)
         minecraftVersion(foliaVersion)
         val foliaJar = providers.gradleProperty("foliaTestServerJar").map { file(it) }
@@ -977,7 +984,11 @@ val foliaRun =
             },
         )
         val withPlayers = providers.gradleProperty("foliaTestWithPlayers").getOrElse("false")
-        jvmArgs("-Dcom.mojang.eula.agree=true", "-Docm.folia.testPlayers=$withPlayers")
+        jvmArgs(
+            "-Dcom.mojang.eula.agree=true",
+            "-Docm.folia.testPlayers=$withPlayers",
+            "-Docm.folia.standalonePackets=${foliaPacketEventsJar.isPresent}",
+        )
         // A server loads classes lazily while other Gradle invocations may replace build outputs.
         pluginJars.from(fileTree(foliaPluginFiles) { include("*.jar") })
         doFirst {
@@ -1003,11 +1014,11 @@ val foliaCheck =
             if (!result.startsWith("PASS\n")) throw GradleException("Folia compatibility test failed: $result")
         }
     }
+foliaRun.configure { finalizedBy(foliaCheck) }
 tasks.register("foliaTest") {
     group = "verification"
     description = "Checks combat and lifecycle on a live Folia server."
     dependsOn(foliaRun)
-    finalizedBy(foliaCheck)
 }
 
 val apiSmokeTestSuffix = versionTaskSuffix(apiSmokeTestMinecraftVersion)

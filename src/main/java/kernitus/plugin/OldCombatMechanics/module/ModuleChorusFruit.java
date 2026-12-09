@@ -16,8 +16,12 @@ import kernitus.plugin.OldCombatMechanics.utilities.CompatibilityCapabilities;
 import kernitus.plugin.OldCombatMechanics.utilities.MathsHelper;
 import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector;
+import org.bukkit.Bukkit;
+import org.bukkit.GameEvent;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.Sound;
+import org.bukkit.SoundCategory;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.entity.Player;
@@ -32,6 +36,7 @@ public class ModuleChorusFruit extends OCMModule {
 
   private final ConcurrentHashMap<UUID, Search> searches = new ConcurrentHashMap<>();
   private final AtomicBoolean warnedTeleportSequence = new AtomicBoolean();
+  private final ThreadLocal<PlayerTeleportEvent> destinationDecision = new ThreadLocal<>();
 
   private BiFunction<Location, Double, Location> foliaCandidate =
       (origin, distance) -> candidate(origin, distance, origin.getWorld().getMaxHeight());
@@ -147,9 +152,12 @@ public class ModuleChorusFruit extends OCMModule {
     return new Location(origin.getWorld(), x, y, z);
   }
 
-  @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+  // Folia has no hook between the last cancellable listener and the native move. Defer the move
+  // at MONITOR so protection through HIGHEST can veto the original before OCM cancels it.
+  @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
   public void onFoliaTeleport(PlayerTeleportEvent event) {
     if (!RegionTasks.isFolia()
+        || event == destinationDecision.get()
         || event.getCause() != PlayerTeleportEvent.TeleportCause.CHORUS_FRUIT) return;
     Player player = event.getPlayer();
     double distance = getMaxTeleportationDistance();
@@ -166,15 +174,15 @@ public class ModuleChorusFruit extends OCMModule {
                     + unavailable);
       return;
     }
+    final Location fallback = event.getTo().clone();
     searches.put(search.id, search);
     event.setCancelled(true);
-    // Wait until other listeners have finished with the original event, including its destination.
     RegionTasks.later(
         plugin,
         player,
         () -> {
-          if (!event.isCancelled() || event.getTo() == null) search.discard();
-          else if (search.current()) search.tryNext(16, event.getTo().clone());
+          if (!event.isCancelled() || !search.canCommit()) search.discard();
+          else search.tryNext(16, fallback);
         },
         search::discard,
         1);
@@ -182,7 +190,8 @@ public class ModuleChorusFruit extends OCMModule {
 
   @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
   public void onOtherTeleport(PlayerTeleportEvent event) {
-    if (RegionTasks.isFolia()) searches.remove(event.getPlayer().getUniqueId());
+    if (RegionTasks.isFolia() && event != destinationDecision.get())
+      searches.remove(event.getPlayer().getUniqueId());
   }
 
   @EventHandler
@@ -235,6 +244,10 @@ public class ModuleChorusFruit extends OCMModule {
       return searches.get(id) == this;
     }
 
+    boolean canCommit() {
+      return current() && player.isOnline() && stillAtSource() && isEnabled(player);
+    }
+
     void discard() {
       searches.remove(id, this);
     }
@@ -261,29 +274,82 @@ public class ModuleChorusFruit extends OCMModule {
     }
 
     void finish(Location destination) {
-      RegionTasks.later(
-          plugin,
-          player,
-          () -> {
-            if (searches.remove(id, this)
-                && player.isOnline()
-                && stillAtSource()
-                && isEnabled(player)) {
-              // A plugin teleport cannot re-enter the chorus-fruit handler.
-              player
-                  .teleportAsync(destination, PlayerTeleportEvent.TeleportCause.PLUGIN)
-                  .exceptionally(
-                      error -> {
-                        plugin
-                            .getLogger()
-                            .warning("Could not complete the chorus-fruit teleport: " + error);
-                        return false;
-                      });
-            }
-          },
-          this::discard,
-          1);
+      RegionTasks.later(plugin, player, () -> requestTeleport(destination), this::discard, 1);
     }
+
+    void requestTeleport(Location destination) {
+      if (!canCommit()) {
+        discard();
+        return;
+      }
+
+      // Folia may omit the event for teleportAsync. Ask protection listeners before moving
+      // and use the exact destination they approve, including any redirect.
+      final Location source = player.getLocation();
+      final PlayerTeleportEvent decision =
+          new PlayerTeleportEvent(
+              player, source.clone(), destination, PlayerTeleportEvent.TeleportCause.CHORUS_FRUIT);
+      destinationDecision.set(decision);
+      try {
+        Bukkit.getPluginManager().callEvent(decision);
+      } finally {
+        destinationDecision.remove();
+      }
+      if (decision.isCancelled() || decision.getTo() == null || !canCommit()) {
+        discard();
+        return;
+      }
+
+      final Location approved = decision.getTo().clone();
+      try {
+        player
+            .teleportAsync(approved, PlayerTeleportEvent.TeleportCause.PLUGIN)
+            .whenComplete(
+                (success, failure) -> {
+                  try {
+                    if (failure != null) reportTeleportFailure(failure);
+                    else if (Boolean.TRUE.equals(success))
+                      RegionTasks.onEntity(
+                          plugin, player, () -> playTeleportEffects(source, player.getLocation()));
+                  } finally {
+                    discard();
+                  }
+                });
+      } catch (IllegalArgumentException | IllegalStateException failure) {
+        discard();
+        reportTeleportFailure(failure);
+      }
+    }
+
+    void playTeleportEffects(Location source, Location destination) {
+      RegionTasks.at(
+          plugin,
+          source,
+          () ->
+              // Folia requires the event's source entity to belong to this region too.
+              source
+                  .getWorld()
+                  .sendGameEvent(
+                      RegionTasks.owns(player) ? player : null,
+                      GameEvent.TELEPORT,
+                      source.toVector()));
+      RegionTasks.at(
+          plugin,
+          destination,
+          () ->
+              destination
+                  .getWorld()
+                  .playSound(
+                      destination,
+                      Sound.ITEM_CHORUS_FRUIT_TELEPORT,
+                      SoundCategory.PLAYERS,
+                      1f,
+                      1f));
+    }
+  }
+
+  private void reportTeleportFailure(Throwable failure) {
+    plugin.getLogger().warning("Could not complete the chorus-fruit teleport: " + failure);
   }
 
   private static boolean expectsCancellationCorrection(Class<?> connectionType) {

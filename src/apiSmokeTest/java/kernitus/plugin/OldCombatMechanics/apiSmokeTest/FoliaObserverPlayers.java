@@ -7,12 +7,15 @@ package kernitus.plugin.OldCombatMechanics.apiSmokeTest;
 
 import static kernitus.plugin.OldCombatMechanics.apiSmokeTest.FoliaObserver.require;
 
+import com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent;
 import io.papermc.paper.datacomponent.DataComponentTypes;
 import io.papermc.paper.datacomponent.item.AttackRange;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -24,20 +27,26 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import kernitus.plugin.OldCombatMechanics.ModuleLoader;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
+import kernitus.plugin.OldCombatMechanics.api.OldCombatMechanicsAPI;
+import kernitus.plugin.OldCombatMechanics.api.PlayerModuleOverride;
 import kernitus.plugin.OldCombatMechanics.apiSmokeTest.FoliaObserver.Fight;
 import kernitus.plugin.OldCombatMechanics.module.ModuleChorusFruit;
 import kernitus.plugin.OldCombatMechanics.module.ModuleGoldenApple;
+import kernitus.plugin.OldCombatMechanics.module.ModuleSwordBlocking;
 import kernitus.plugin.OldCombatMechanics.utilities.Config;
+import kernitus.plugin.OldCombatMechanics.utilities.PacketSupport;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.AttackCooldownSnapshot;
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
+import org.bukkit.GameEvent;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -45,34 +54,46 @@ import org.bukkit.attribute.Attribute;
 import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.block.BlockFace;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.damage.DamageSource;
+import org.bukkit.damage.DamageType;
+import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Arrow;
+import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
+import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityKnockbackEvent;
+import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.event.inventory.ClickType;
+import org.bukkit.event.inventory.InventoryAction;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
+import org.bukkit.event.world.GenericGameEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.util.Vector;
 
 /** Network clients join normally and remain online for server shutdown. */
 final class FoliaObserverPlayers implements Listener {
   private static final float OCM_RANGE = 2.25f;
   private static final double RELOADED_SPEED = 41.0;
+  private static final String OLD_KNOCKBACK = "old-player-knockback";
   private final FoliaObserver plugin;
   private final CompletableFuture<Player> lowPlayer = new CompletableFuture<>();
   private final CompletableFuture<Player> highPlayer = new CompletableFuture<>();
   private final CountDownLatch firstSnapshotObserved = new CountDownLatch(1);
-  private final AtomicBoolean originalChorusCancelled = new AtomicBoolean();
-  private final CompletableFuture<Void> remoteArrowHit = new CompletableFuture<>();
-  private final CompletableFuture<Void> remoteArrowKnockback = new CompletableFuture<>();
-  private volatile UUID remoteArrow;
+  private volatile RemoteArrow remoteArrow;
   private String netherModeset;
 
   FoliaObserverPlayers(FoliaObserver plugin) {
@@ -84,14 +105,6 @@ final class FoliaObserverPlayers implements Listener {
     final Player player = event.getPlayer();
     if (player.getName().equals("OCMFoliaLow")) lowPlayer.complete(player);
     if (player.getName().equals("OCMFoliaHigh")) highPlayer.complete(player);
-  }
-
-  @EventHandler(priority = EventPriority.MONITOR)
-  public void onChorusTeleport(PlayerTeleportEvent event) {
-    if (event.getPlayer() == lowPlayer.getNow(null)
-        && event.getCause() == PlayerTeleportEvent.TeleportCause.CHORUS_FRUIT) {
-      originalChorusCancelled.set(event.isCancelled());
-    }
   }
 
   CompletableFuture<Void> admit(Fight first, Fight second) {
@@ -174,6 +187,7 @@ final class FoliaObserverPlayers implements Listener {
     ocm.getConfig().set("always_enabled_modules", enabled);
     ocm.getConfig().set("disabled_modules", disabled);
     ocm.getConfig().set("attack-range.max-range", OCM_RANGE);
+    ocm.getConfig().set(OLD_KNOCKBACK + ".knockback-horizontal", 1.4);
     ocm.getConfig().set("chorus-fruit.max-teleportation-distance", 5000.0);
     ocm.getConfig().set("disable-attack-cooldown.generic-attack-speed", RELOADED_SPEED);
     ocm.getConfig().set("old-golden-apples.cooldown.normal", 30);
@@ -233,19 +247,7 @@ final class FoliaObserverPlayers implements Listener {
                 once(
                     player,
                     () -> {
-                      player.getInventory().setItemInOffHand(offhand);
-                      Bukkit.getPluginManager()
-                          .callEvent(
-                              new PlayerInteractEvent(
-                                  player,
-                                  Action.RIGHT_CLICK_AIR,
-                                  player.getInventory().getItemInMainHand(),
-                                  null,
-                                  BlockFace.SELF,
-                                  EquipmentSlot.HAND));
-                      require(
-                          player.getInventory().getItemInOffHand().getType() == Material.SHIELD,
-                          "Sword blocking did not install a temporary shield");
+                      equipTemporaryShield(player, offhand);
                       // Hold the player's tick until reload completes so the regional tasks cannot
                       // run between unregistering the modules and delivering the quit event.
                       reloadCleanupModules(ocm, false);
@@ -278,8 +280,154 @@ final class FoliaObserverPlayers implements Listener {
         .thenCompose(
             ignored ->
                 await(player, p -> p.hasCooldown(Material.GOLDEN_APPLE) && hasReloadedSettings(p)))
-        .thenCompose(ignored -> once(player, () -> player.getInventory().setItemInOffHand(offhand)))
+        .thenCompose(ignored -> once(player, () -> testLegacyShieldReload(ocm, player, offhand)))
         .whenComplete((ignored, failure) -> restoreClock.run());
+  }
+
+  private void testLegacyShieldReload(OCMMain ocm, Player player, ItemStack offhand) {
+    withPendingShieldRestore(
+        ocm,
+        player,
+        offhand,
+        temporaryShield -> {
+          final PlayerSwapHandItemsEvent swap =
+              new PlayerSwapHandItemsEvent(
+                  player, temporaryShield, player.getInventory().getItemInMainHand());
+          Bukkit.getPluginManager().callEvent(swap);
+          require(swap.isCancelled(), "Swap moved a temporary shield after reload");
+          require(
+              offhand.equals(player.getInventory().getItemInOffHand()),
+              "Swap left a temporary shield in place of the original offhand");
+        });
+    withPendingShieldRestore(
+        ocm,
+        player,
+        offhand,
+        temporaryShield -> {
+          final InventoryClickEvent click =
+              new InventoryClickEvent(
+                  player.getOpenInventory(),
+                  InventoryType.SlotType.QUICKBAR,
+                  36,
+                  ClickType.SWAP_OFFHAND,
+                  InventoryAction.HOTBAR_SWAP);
+          Bukkit.getPluginManager().callEvent(click);
+          require(click.isCancelled(), "Inventory swap moved a temporary shield after reload");
+          require(
+              offhand.equals(player.getInventory().getItemInOffHand()),
+              "Inventory swap failed to restore the original offhand");
+        });
+    withPendingShieldRestore(
+        ocm,
+        player,
+        offhand,
+        temporaryShield -> {
+          final ItemStack foreignShield = new ItemStack(Material.SHIELD);
+          final Item drop = player.getWorld().dropItem(player.getLocation(), foreignShield);
+          try {
+            final PlayerDropItemEvent event = new PlayerDropItemEvent(player, drop);
+            Bukkit.getPluginManager().callEvent(event);
+            require(!event.isCancelled(), "The disabled module cancelled a foreign shield drop");
+            require(foreignShield.equals(drop.getItemStack()), "The foreign shield drop changed");
+            require(
+                offhand.equals(player.getInventory().getItemInOffHand()),
+                "The shield drop failed to restore the original offhand");
+          } finally {
+            drop.remove();
+          }
+        });
+    withPendingShieldRestore(
+        ocm,
+        player,
+        offhand,
+        temporaryShield -> {
+          final ItemStack foreignShield = new ItemStack(Material.SHIELD);
+          final List<ItemStack> drops =
+              new ArrayList<>(Arrays.asList(foreignShield, temporaryShield));
+          final PlayerDeathEvent death =
+              new PlayerDeathEvent(
+                  player,
+                  DamageSource.builder(DamageType.GENERIC).build(),
+                  drops,
+                  0,
+                  0,
+                  0,
+                  0,
+                  Component.empty(),
+                  false);
+          death.setKeepInventory(false);
+          Bukkit.getPluginManager().callEvent(death);
+          require(
+              death.getDrops().equals(Arrays.asList(foreignShield, offhand)),
+              "Death drops did not replace only the temporary shield with the original offhand");
+        });
+    withPendingShieldRestore(
+        ocm,
+        player,
+        offhand,
+        temporaryShield -> {
+          final ItemStack replacement = new ItemStack(Material.GOLD_INGOT);
+          player.clearActiveItem();
+          player.getInventory().setItemInOffHand(replacement);
+          runDueShieldTimer(player);
+          require(
+              replacement.equals(player.getInventory().getItemInOffHand()),
+              "A pending restore timer overwrote a foreign offhand item");
+        });
+  }
+
+  private void withPendingShieldRestore(
+      OCMMain ocm, Player player, ItemStack offhand, Consumer<ItemStack> verify) {
+    final ItemStack temporaryShield = equipTemporaryShield(player, offhand);
+    reloadCleanupModules(ocm, false);
+    try {
+      require(
+          temporaryShield.equals(player.getInventory().getItemInOffHand()),
+          "The regional cleanup ran before the held tick resumed");
+      verify.accept(temporaryShield);
+    } finally {
+      player.clearActiveItem();
+      player.getInventory().setItemInOffHand(offhand);
+      reloadCleanupModules(ocm, true);
+    }
+  }
+
+  private static ItemStack equipTemporaryShield(Player player, ItemStack offhand) {
+    player.clearActiveItem();
+    player.getInventory().setItemInOffHand(offhand);
+    Bukkit.getPluginManager()
+        .callEvent(
+            new PlayerInteractEvent(
+                player,
+                Action.RIGHT_CLICK_AIR,
+                player.getInventory().getItemInMainHand(),
+                null,
+                BlockFace.SELF,
+                EquipmentSlot.HAND));
+    final ItemStack shield = player.getInventory().getItemInOffHand();
+    require(
+        shield.getType() == Material.SHIELD, "Sword blocking did not install a temporary shield");
+    return shield;
+  }
+
+  private static void runDueShieldTimer(Player player) {
+    final ModuleSwordBlocking module = ModuleSwordBlocking.getInstance();
+    try {
+      final Field states = ModuleSwordBlocking.class.getDeclaredField("legacyStates");
+      states.setAccessible(true);
+      final Map<?, ?> active = (Map<?, ?>) states.get(module);
+      final Object state = Objects.requireNonNull(active.get(player.getUniqueId()));
+      final Method tick =
+          ModuleSwordBlocking.class.getDeclaredMethod(
+              "tickLegacyRestore", Player.class, state.getClass(), long.class);
+      tick.setAccessible(true);
+      // Run the due timer before the queued reload callback, with no scheduler ordering assumption.
+      tick.invoke(module, player, state, Long.MAX_VALUE);
+      require(
+          !active.containsKey(player.getUniqueId()), "The foreign offhand left a restore queued");
+    } catch (ReflectiveOperationException failure) {
+      throw new AssertionError("Could not run the pending shield restore", failure);
+    }
   }
 
   CompletableFuture<Void> testForeignAttackSpeedOnQuit(Player player) {
@@ -352,36 +500,96 @@ final class FoliaObserverPlayers implements Listener {
   }
 
   CompletableFuture<Void> testRemoteArrow(Fight first, Fight second) {
-    final CompletableFuture<Location> destination = new CompletableFuture<>();
+    final OldCombatMechanicsAPI api =
+        Objects.requireNonNull(Bukkit.getServicesManager().load(OldCombatMechanicsAPI.class));
+    final Player shooter = first.player;
     final Player target = second.player;
-    return once(
-            target,
-            () -> {
-              target.setNoDamageTicks(0);
-              target.setVelocity(new Vector());
-              destination.complete(target.getLocation().add(0, 0.8, -2.0));
-            })
+    final Location hitPoint = second.origin.clone().add(0.9, 1, -0.7);
+    return once(target, () -> target.setGravity(false))
+        .thenCompose(ignored -> shot(first, target, hitPoint, api, false, 0))
+        .thenCompose(
+            plain ->
+                shot(first, target, hitPoint, api, false, 2)
+                    .thenCompose(
+                        control -> {
+                          final Vector punch = control.motion.clone().subtract(plain.motion);
+                          requireVector(punch, new Vector(0, 0.1, 1.2), "Native Punch II impulse");
+                          return shot(first, target, hitPoint, api, true, 2)
+                              .thenAccept(candidate -> compareRemoteArrows(control, candidate));
+                        }))
+        .thenCompose(
+            ignored ->
+                CompletableFuture.allOf(
+                    once(shooter, () -> api.clearModuleOverrideForPlayer(shooter, OLD_KNOCKBACK)),
+                    once(
+                        target,
+                        () -> {
+                          target.setGravity(true);
+                          target.setVelocity(new Vector());
+                          api.clearModuleOverrideForPlayer(target, OLD_KNOCKBACK);
+                        })));
+  }
+
+  private CompletableFuture<RemoteArrow> shot(
+      Fight first,
+      Player target,
+      Location hitPoint,
+      OldCombatMechanicsAPI api,
+      boolean correctionEnabled,
+      int punch) {
+    final Player shooter = first.player;
+    final PlayerModuleOverride override =
+        correctionEnabled
+            ? PlayerModuleOverride.FORCE_ENABLED
+            : PlayerModuleOverride.FORCE_DISABLED;
+    final Map<String, PlayerModuleOverride> settings =
+        Collections.singletonMap(OLD_KNOCKBACK, override);
+    final CompletableFuture<RemoteArrow> result = new CompletableFuture<>();
+    final Location launchPoint = hitPoint.clone().add(0, 0.8, -2.0);
+    return teleport(target, hitPoint)
         .thenCompose(
             ignored ->
                 once(
-                    first.player,
+                    target,
                     () -> {
+                      api.setModuleOverridesForPlayer(target, settings);
+                      require(
+                          api.isModuleEnabledForPlayer(target, OLD_KNOCKBACK) == correctionEnabled,
+                          "Unexpected knockback setting for arrow target");
+                      target.setHealth(
+                          Objects.requireNonNull(target.getAttribute(Attribute.MAX_HEALTH))
+                              .getValue());
+                      target.setNoDamageTicks(0);
+                      target.setVelocity(new Vector());
+                    }))
+        .thenCompose(
+            ignored ->
+                once(
+                    shooter,
+                    () -> {
+                      api.setModuleOverridesForPlayer(shooter, settings);
+                      require(
+                          api.isModuleEnabledForPlayer(shooter, OLD_KNOCKBACK) == correctionEnabled,
+                          "Unexpected knockback setting for remote shooter");
                       final Arrow arrow =
                           first
                               .origin
                               .getWorld()
                               .spawn(first.origin.clone().add(0, 2, 0), Arrow.class);
                       arrow.setGravity(false);
-                      arrow.setShooter(first.player);
+                      arrow.setShooter(shooter);
                       arrow.setHasLeftShooter(true);
                       arrow.setDamage(2.0);
-                      remoteArrow = arrow.getUniqueId();
+                      final ItemStack bow = new ItemStack(Material.BOW);
+                      if (punch > 0) bow.addEnchantment(Enchantment.PUNCH, punch);
+                      arrow.setWeapon(bow);
+                      remoteArrow = new RemoteArrow(arrow.getUniqueId(), target, result);
                       arrow
-                          .teleportAsync(destination.join())
+                          .teleportAsync(launchPoint)
                           .whenComplete(
                               (teleported, failure) -> {
                                 if (failure != null || !teleported) {
-                                  remoteArrowHit.completeExceptionally(
+                                  result.completeExceptionally(
                                       new AssertionError(
                                           "Could not move the arrow to the other region", failure));
                                   return;
@@ -392,19 +600,20 @@ final class FoliaObserverPlayers implements Listener {
                                         plugin,
                                         task -> arrow.setVelocity(new Vector(0, 0, 1.4)),
                                         () ->
-                                            remoteArrowHit.completeExceptionally(
+                                            result.completeExceptionally(
                                                 new AssertionError(
                                                     "Arrow retired during its region transfer")));
                               });
                     }))
-        .thenCompose(ignored -> remoteArrowHit)
-        .thenCompose(ignored -> remoteArrowKnockback);
+        .thenCompose(ignored -> result);
   }
 
-  @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+  @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
   public void onRemoteArrowDamage(EntityDamageByEntityEvent event) {
-    if (!event.getDamager().getUniqueId().equals(remoteArrow)
-        || event.getEntity() != highPlayer.getNow(null)) return;
+    final RemoteArrow shot = remoteArrow;
+    if (shot == null
+        || !shot.id.equals(event.getDamager().getUniqueId())
+        || event.getEntity() != shot.target) return;
     try {
       require(
           !Bukkit.isOwnedByCurrentRegion(lowPlayer.getNow(null)), "Shooter owns the victim region");
@@ -413,30 +622,103 @@ final class FoliaObserverPlayers implements Listener {
           arrow.getOwnerUniqueId().equals(lowPlayer.getNow(null).getUniqueId()),
           "Arrow lost its shooter identity");
       require(event.getFinalDamage() > 0, "Remote arrow did not deal damage");
-      remoteArrowHit.complete(null);
+      requireVector(shot.target.getVelocity(), new Vector(), "Motion before the arrow hit");
+      // Teleport acknowledgement can retain the previous on-ground flag. Supply the same
+      // airborne input to each native knockback calculation on this damage callback.
+      final Object handle = shot.target.getClass().getMethod("getHandle").invoke(shot.target);
+      handle.getClass().getMethod("setOnGround", boolean.class).invoke(handle, false);
+      shot.hit = true;
     } catch (Throwable failure) {
-      remoteArrowHit.completeExceptionally(failure);
+      shot.result.completeExceptionally(failure);
     }
   }
 
   @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
   public void onRemoteArrowKnockback(EntityKnockbackEvent event) {
-    if (event.getEntity() != highPlayer.getNow(null) || !remoteArrowHit.isDone()) return;
+    final RemoteArrow shot = remoteArrow;
+    if (shot == null || event.getEntity() != shot.target || !shot.hit) return;
     if (!(event.getEntity().getLastDamageCause() instanceof EntityDamageByEntityEvent)) return;
     final EntityDamageByEntityEvent damage =
         (EntityDamageByEntityEvent) event.getEntity().getLastDamageCause();
-    if (!damage.getDamager().getUniqueId().equals(remoteArrow)) return;
-    if (event.getFinalKnockback().lengthSquared() > 0.001) remoteArrowKnockback.complete(null);
+    if (!shot.id.equals(damage.getDamager().getUniqueId())) return;
+    shot.knockback.add(event.getFinalKnockback().clone());
+  }
+
+  @EventHandler(priority = EventPriority.MONITOR)
+  public void onRemoteArrowRemoved(EntityRemoveFromWorldEvent event) {
+    final RemoteArrow shot = remoteArrow;
+    if (shot == null || !shot.hit || !shot.id.equals(event.getEntity().getUniqueId())) return;
+    // The cross-region transfer also removes the old arrow. Only the removal after damage
+    // can observe the native collision's complete motion, including the later Punch push.
+    try {
+      require(
+          Bukkit.isOwnedByCurrentRegion(shot.target), "Arrow retired outside the target region");
+      require(!shot.knockback.isEmpty(), "Arrow did not dispatch knockback");
+      shot.motion = shot.target.getVelocity();
+      shot.result.complete(shot);
+    } catch (Throwable failure) {
+      shot.result.completeExceptionally(failure);
+    }
+  }
+
+  private void compareRemoteArrows(RemoteArrow control, RemoteArrow candidate) {
+    require(
+        control.knockback.size() == candidate.knockback.size(), "Arrow knockback stages changed");
+    for (int i = 0; i < control.knockback.size(); i++) {
+      requireVector(
+          candidate.knockback.get(i), control.knockback.get(i), "Arrow knockback stage " + i);
+    }
+    requireVector(candidate.motion, control.motion, "Final arrow motion with Punch II");
+    plugin
+        .getLogger()
+        .info(
+            "Remote Punch II matched native knockback "
+                + control.knockback
+                + " and motion "
+                + control.motion);
+  }
+
+  private static void requireVector(Vector actual, Vector expected, String description) {
+    require(
+        actual.distanceSquared(expected) < 1.0e-8,
+        description + " was " + actual + ", expected " + expected);
+  }
+
+  private static final class RemoteArrow {
+    final UUID id;
+    final Player target;
+    final CompletableFuture<RemoteArrow> result;
+    final List<Vector> knockback = new ArrayList<>();
+    volatile boolean hit;
+    Vector motion;
+
+    RemoteArrow(UUID id, Player target, CompletableFuture<RemoteArrow> result) {
+      this.id = id;
+      this.target = target;
+      this.result = result;
+    }
   }
 
   CompletableFuture<Void> testChorusFruit(Fight first, Fight second) {
+    final Player player = first.player;
+    final Location start = first.origin.clone().add(1, 0, -1);
     final Location candidate = second.origin.clone().add(3, 0, 3);
     return withPendingChorusSearch(
-        first.player,
-        candidate,
-        this::walkOneStep,
-        candidate,
-        "Walking invalidated the pending chorus search");
+            player,
+            candidate,
+            this::walkOneStep,
+            redirectedChorusDestination(candidate),
+            ChorusDecision.ALLOW)
+        .thenCompose(ignored -> teleport(player, start))
+        .thenCompose(ignored -> testOriginalChorusVeto(player, start, candidate))
+        .thenCompose(
+            ignored ->
+                withPendingChorusSearch(
+                    player,
+                    candidate,
+                    p -> CompletableFuture.completedFuture(null),
+                    start,
+                    ChorusDecision.VETO_DESTINATION));
   }
 
   CompletableFuture<Void> testSupersededChorusFruit(Fight first, Fight second) {
@@ -452,7 +734,27 @@ final class FoliaObserverPlayers implements Listener {
                     candidate,
                     p -> teleport(p, newerDestination),
                     newerDestination,
-                    "A pending chorus search replaced a newer teleport"));
+                    ChorusDecision.SUPERSEDE));
+  }
+
+  private CompletableFuture<Void> testOriginalChorusVeto(
+      Player player, Location source, Location candidate) {
+    final ChorusProbe probe = new ChorusProbe(player, candidate, ChorusDecision.VETO_ORIGINAL);
+    final Map<?, ?> searches = pendingChorusSearches(chorusModule());
+    return once(
+            player,
+            () -> {
+              eatChorusFruit(player);
+              probe.requireOriginalCancelled();
+              require(
+                  !searches.containsKey(player.getUniqueId()),
+                  "A HIGHEST veto of the native chorus destination still began a search");
+              require(
+                  player.getLocation().distanceSquared(source) < 0.0001,
+                  "The native chorus veto moved the player");
+              probe.verify();
+            })
+        .whenComplete((ignored, failure) -> probe.close());
   }
 
   private CompletableFuture<Void> withPendingChorusSearch(
@@ -460,9 +762,10 @@ final class FoliaObserverPlayers implements Listener {
       Location candidate,
       Function<Player, CompletableFuture<Void>> action,
       Location expectedDestination,
-      String failureDetail) {
+      ChorusDecision decision) {
     final ModuleChorusFruit module = chorusModule();
     final Map<?, ?> searches = pendingChorusSearches(module);
+    final ChorusProbe probe = new ChorusProbe(player, candidate, decision);
     final CompletableFuture<Runnable> restoreSampler = new CompletableFuture<>();
     final CompletableFuture<Void> sampled = new CompletableFuture<>();
     final CompletableFuture<Void> candidateRegionHeld = new CompletableFuture<>();
@@ -493,7 +796,6 @@ final class FoliaObserverPlayers implements Listener {
                       require(
                           !Bukkit.isOwnedByCurrentRegion(candidate),
                           "Chorus candidate must be across regions");
-                      originalChorusCancelled.set(false);
                       restoreSampler.complete(
                           replaceChorusSampler(
                               module,
@@ -502,11 +804,11 @@ final class FoliaObserverPlayers implements Listener {
                                 return candidate.clone();
                               }));
                       eatChorusFruit(player);
+                      probe.requireOriginalCancelled();
                     }))
         .thenCompose(ignored -> sampled)
         .thenCompose(
             ignored -> {
-              require(originalChorusCancelled.get(), "Original chorus event was not cancelled");
               require(
                   searches.containsKey(player.getUniqueId()),
                   "Chorus search did not remain pending");
@@ -521,15 +823,117 @@ final class FoliaObserverPlayers implements Listener {
                   p -> {
                     if (searches.containsKey(p.getUniqueId())) return false;
                     require(
-                        p.getLocation().distanceSquared(expectedDestination) < 0.2, failureDetail);
+                        p.getLocation().distanceSquared(expectedDestination) < 0.0001,
+                        "Unexpected final location after chorus decision " + decision);
                     return true;
                   });
             })
+        .thenCompose(ignored -> probe.effects())
+        .thenRun(probe::verify)
         .whenComplete(
             (ignored, failure) -> {
               release.countDown();
               restoreSampler.getNow(() -> {}).run();
+              probe.close();
             });
+  }
+
+  private enum ChorusDecision {
+    ALLOW,
+    VETO_ORIGINAL,
+    VETO_DESTINATION,
+    SUPERSEDE
+  }
+
+  private static Location redirectedChorusDestination(Location candidate) {
+    return candidate.clone().add(0.5, 0, 0.5);
+  }
+
+  private final class ChorusProbe implements Listener {
+    private final Player player;
+    private final Location candidate;
+    private final ChorusDecision decision;
+    private final PacketSupport packets = JavaPlugin.getPlugin(OCMMain.class).getPacketSupport();
+    private final Object soundListener;
+    private final AtomicInteger destinationDecisions = new AtomicInteger();
+    private final AtomicInteger sourceEvents = new AtomicInteger();
+    private final AtomicInteger destinationSounds = new AtomicInteger();
+    private final CompletableFuture<Void> sourceEvent = new CompletableFuture<>();
+    private final CompletableFuture<Void> destinationSound = new CompletableFuture<>();
+    private volatile PlayerTeleportEvent originalEvent;
+
+    ChorusProbe(Player player, Location candidate, ChorusDecision decision) {
+      this.player = player;
+      this.candidate = candidate;
+      this.decision = decision;
+      soundListener =
+          Objects.requireNonNull(
+              packets.soundListener(
+                  audience -> audience == highPlayer.getNow(null),
+                  (audience, sound) -> {
+                    if ("minecraft:item.chorus_fruit.teleport".equals(sound)) {
+                      destinationSounds.incrementAndGet();
+                      destinationSound.complete(null);
+                    }
+                    return false;
+                  }));
+      packets.update("chorus sound observation", soundListener, true);
+      Bukkit.getPluginManager().registerEvents(this, plugin);
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onChorusTeleport(PlayerTeleportEvent event) {
+      if (event.getPlayer() != player
+          || event.getCause() != PlayerTeleportEvent.TeleportCause.CHORUS_FRUIT) return;
+      if (candidate.equals(event.getTo())) {
+        destinationDecisions.incrementAndGet();
+        if (decision == ChorusDecision.VETO_DESTINATION) event.setCancelled(true);
+        else if (decision == ChorusDecision.ALLOW)
+          event.setTo(redirectedChorusDestination(candidate));
+      } else {
+        originalEvent = event;
+        if (decision == ChorusDecision.VETO_ORIGINAL) event.setCancelled(true);
+      }
+    }
+
+    @EventHandler
+    public void onGameEvent(GenericGameEvent event) {
+      final PlayerTeleportEvent original = originalEvent;
+      if (original == null || event.getEvent() != GameEvent.TELEPORT) return;
+      final Location source = event.getLocation();
+      if (source.getWorld() == original.getFrom().getWorld()
+          && source.distanceSquared(original.getFrom()) < 1.0) {
+        sourceEvents.incrementAndGet();
+        sourceEvent.complete(null);
+      }
+    }
+
+    void requireOriginalCancelled() {
+      require(originalEvent != null && originalEvent.isCancelled(), "Native chorus move proceeded");
+    }
+
+    CompletableFuture<Void> effects() {
+      return decision == ChorusDecision.ALLOW
+          ? CompletableFuture.allOf(sourceEvent, destinationSound)
+          : CompletableFuture.completedFuture(null);
+    }
+
+    void verify() {
+      final boolean allowed = decision == ChorusDecision.ALLOW;
+      final int expectedDecisions = allowed || decision == ChorusDecision.VETO_DESTINATION ? 1 : 0;
+      require(
+          destinationDecisions.get() == expectedDecisions,
+          "Unexpected number of cancellable destination decisions for " + decision);
+      require(
+          sourceEvents.get() == (allowed ? 1 : 0), "Unexpected chorus vibration for " + decision);
+      require(
+          destinationSounds.get() == (allowed ? 1 : 0), "Unexpected chorus sound for " + decision);
+    }
+
+    void close() {
+      HandlerList.unregisterAll(this);
+      packets.update("chorus sound observation", soundListener, false);
+    }
   }
 
   private CompletableFuture<Void> walkOneStep(Player player) {

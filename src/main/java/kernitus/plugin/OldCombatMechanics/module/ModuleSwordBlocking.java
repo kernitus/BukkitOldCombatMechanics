@@ -17,7 +17,6 @@ import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
-import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -86,6 +85,7 @@ public class ModuleSwordBlocking extends OCMModule {
 
     initialisePaperAdapter();
     initialiseLegacyShieldMarker();
+    Bukkit.getPluginManager().registerEvents(new LegacyShieldLifecycleHandler(), plugin);
     Bukkit.getPluginManager().registerEvents(new ConsumableLifecycleHandler(), plugin);
   }
 
@@ -111,19 +111,23 @@ public class ModuleSwordBlocking extends OCMModule {
     final UUID id = player.getUniqueId();
     if (!areItemsStored(id)) return;
 
+    if (ownsLegacyShield(player)) restore(player, true);
+    else discardLegacyShield(id);
+  }
+
+  private boolean ownsLegacyShield(Player player) {
     final ItemStack offhand = player.getInventory().getItemInOffHand();
-    final LegacySwordBlockState state = legacyStates.get(id);
-    if (hasTemporaryLegacyShieldMarker(offhand)
+    final LegacySwordBlockState state = legacyStates.get(player.getUniqueId());
+    return hasTemporaryLegacyShieldMarker(offhand)
         || (state != null
             && state.nativeShield != null
-            && state.nativeShield == nativeShieldIdentity(offhand))) {
-      restore(player, true);
-    } else {
-      // Another plugin now owns the slot.
-      storedItems.remove(id);
-      removeLegacyState(id);
-      stopLegacyTaskIfIdle();
-    }
+            && state.nativeShield == nativeShieldIdentity(offhand));
+  }
+
+  private void discardLegacyShield(UUID id) {
+    storedItems.remove(id);
+    removeLegacyState(id);
+    stopLegacyTaskIfIdle();
   }
 
   @Override
@@ -402,110 +406,6 @@ public class ModuleSwordBlocking extends OCMModule {
     stripConsumableState(e.getPlayer(), true);
   }
 
-  @EventHandler(priority = EventPriority.HIGHEST)
-  public void onPlayerDeath(PlayerDeathEvent e) {
-    final Player p = e.getEntity();
-    final UUID id = p.getUniqueId();
-    final boolean hadMarkedTemporaryOffhand =
-        hasTemporaryLegacyShieldMarker(p.getInventory().getItemInOffHand());
-    final ItemStack storedOffhand = storedItems.remove(id);
-    final LegacySwordBlockState removedLegacyState = removeLegacyState(id);
-    if (storedOffhand == null && removedLegacyState == null) return;
-
-    stopLegacyTaskIfIdle();
-
-    if (storedOffhand == null) {
-      return;
-    }
-
-    if (e.getKeepInventory()) {
-      p.getInventory().setItemInOffHand(storedOffhand);
-      return;
-    }
-
-    final List<ItemStack> drops = e.getDrops();
-    int temporaryShieldDropIndex = -1;
-    for (int i = 0; i < drops.size(); i++) {
-      if (isTemporaryLegacyShieldDrop(drops.get(i))) {
-        temporaryShieldDropIndex = i;
-        break;
-      }
-    }
-
-    // Synthetic/manual death events may construct shield drops without preserving item metadata.
-    // If we know the player had our marked temporary shield in offhand, allow a single shield
-    // rewrite.
-    if (temporaryShieldDropIndex < 0
-        && hadMarkedTemporaryOffhand
-        && canMarkTemporaryLegacyShield()) {
-      temporaryShieldDropIndex = firstShieldDropIndex(drops);
-    }
-
-    if (temporaryShieldDropIndex >= 0) {
-      if (storedOffhand.getType() == Material.AIR) {
-        drops.remove(temporaryShieldDropIndex);
-      } else {
-        drops.set(temporaryShieldDropIndex, storedOffhand);
-      }
-      return;
-    }
-
-    if (storedOffhand.getType() != Material.AIR) {
-      drops.add(storedOffhand);
-    }
-  }
-
-  private int firstShieldDropIndex(List<ItemStack> drops) {
-    for (int i = 0; i < drops.size(); i++) {
-      final ItemStack item = drops.get(i);
-      if (item != null && item.getType() == Material.SHIELD) {
-        return i;
-      }
-    }
-    return -1;
-  }
-
-  @EventHandler(priority = EventPriority.HIGHEST)
-  public void onPlayerSwapHandItems(PlayerSwapHandItemsEvent e) {
-    final UUID uuid = e.getPlayer().getUniqueId();
-    if (!areItemsStored(uuid)) return;
-
-    if (supportsPaperAnimation(e.getPlayer())) {
-      restore(e.getPlayer(), true);
-      return;
-    }
-
-    e.setCancelled(true);
-  }
-
-  @EventHandler(priority = EventPriority.HIGHEST)
-  public void onInventoryClick(InventoryClickEvent e) {
-    if (!(e.getWhoClicked() instanceof Player)) {
-      return;
-    }
-    final Player player = (Player) e.getWhoClicked();
-    if (!areItemsStored(player.getUniqueId())) {
-      return;
-    }
-
-    if (isSwapOffhandClick(e) || isTemporaryOffhandShieldClick(e)) {
-      e.setCancelled(true);
-      restore(player, true);
-    }
-  }
-
-  @EventHandler(priority = EventPriority.HIGHEST)
-  public void onItemDrop(PlayerDropItemEvent e) {
-    final Item is = e.getItemDrop();
-    final Player p = e.getPlayer();
-
-    if (areItemsStored(p.getUniqueId()) && is.getItemStack().getType() == Material.SHIELD) {
-      // Do not cancel here: this event can represent unrelated shield drops from inventory/hotbar.
-      // We only need to end legacy temporary-shield state immediately.
-      restore(p, true);
-    }
-  }
-
   private boolean isTemporaryOffhandShieldClick(InventoryClickEvent event) {
     if (event.getClickedInventory() == null) return false;
     if (event.getClickedInventory().getType() != InventoryType.PLAYER) return false;
@@ -582,10 +482,6 @@ public class ModuleSwordBlocking extends OCMModule {
     }
   }
 
-  private void restore(Player player) {
-    restore(player, false);
-  }
-
   private void restore(Player p, boolean force) {
     restore(p, force, false);
   }
@@ -595,9 +491,11 @@ public class ModuleSwordBlocking extends OCMModule {
 
     if (!areItemsStored(id)) return;
 
-    // This method only runs when a legacy offhand item has been stored, so restore unconditionally.
-    // Do not gate this by generic Paper support: older clients on Paper still use the legacy shield
-    // fallback.
+    // On Folia, the restore timer may run before a reload's cleanup reaches this player.
+    if (RegionTasks.isFolia() && !ownsLegacyShield(p)) {
+      discardLegacyShield(id);
+      return;
+    }
 
     // If they are still blocking with the shield, postpone restoring
     if (!force && isPlayerBlocking(p)) {
@@ -1044,13 +942,138 @@ public class ModuleSwordBlocking extends OCMModule {
     }
   }
 
-  private class ConsumableLifecycleHandler implements Listener {
+  // A reload can unregister the blocking listeners before the owning region restores the item.
+  private class LegacyShieldLifecycleHandler implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST)
-    public void onLegacyQuit(PlayerQuitEvent event) {
-      // Listener registration can change before a pending per-player reload reaches its region.
+    public void onQuit(PlayerQuitEvent event) {
       restoreOwnedLegacyShield(event.getPlayer());
     }
 
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onPlayerDeath(PlayerDeathEvent e) {
+      final Player p = e.getEntity();
+      final UUID id = p.getUniqueId();
+      if (RegionTasks.isFolia() && e.isCancelled()) return;
+      if (!areItemsStored(id) && !legacyStates.containsKey(id)) return;
+      final boolean restoreKeptOffhand = !RegionTasks.isFolia() || ownsLegacyShield(p);
+      final boolean hadMarkedTemporaryOffhand =
+          hasTemporaryLegacyShieldMarker(p.getInventory().getItemInOffHand());
+      final ItemStack storedOffhand = storedItems.remove(id);
+      final LegacySwordBlockState removedLegacyState = removeLegacyState(id);
+      if (storedOffhand == null && removedLegacyState == null) return;
+
+      stopLegacyTaskIfIdle();
+
+      if (storedOffhand == null) {
+        return;
+      }
+
+      if (e.getKeepInventory()) {
+        if (restoreKeptOffhand) p.getInventory().setItemInOffHand(storedOffhand);
+        return;
+      }
+
+      final List<ItemStack> drops = e.getDrops();
+      int temporaryShieldDropIndex = -1;
+      for (int i = 0; i < drops.size(); i++) {
+        if (isTemporaryLegacyShieldDrop(drops.get(i))) {
+          temporaryShieldDropIndex = i;
+          break;
+        }
+      }
+
+      // Synthetic/manual death events may construct shield drops without preserving item metadata.
+      // If we know the player had our marked temporary shield in offhand, allow a single shield
+      // rewrite.
+      if (temporaryShieldDropIndex < 0
+          && !RegionTasks.isFolia()
+          && hadMarkedTemporaryOffhand
+          && canMarkTemporaryLegacyShield()) {
+        temporaryShieldDropIndex = firstShieldDropIndex(drops);
+      }
+
+      if (temporaryShieldDropIndex >= 0) {
+        if (storedOffhand.getType() == Material.AIR) {
+          drops.remove(temporaryShieldDropIndex);
+        } else {
+          drops.set(temporaryShieldDropIndex, storedOffhand);
+        }
+        return;
+      }
+
+      if (storedOffhand.getType() != Material.AIR) {
+        drops.add(storedOffhand);
+      }
+    }
+
+    private int firstShieldDropIndex(List<ItemStack> drops) {
+      for (int i = 0; i < drops.size(); i++) {
+        final ItemStack item = drops.get(i);
+        if (item != null && item.getType() == Material.SHIELD) {
+          return i;
+        }
+      }
+      return -1;
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onPlayerSwapHandItems(PlayerSwapHandItemsEvent e) {
+      final Player player = e.getPlayer();
+      final UUID uuid = player.getUniqueId();
+      if (!areItemsStored(uuid)) return;
+
+      if (RegionTasks.isFolia()) {
+        if (!ownsLegacyShield(player)) {
+          discardLegacyShield(uuid);
+          return;
+        }
+        e.setCancelled(true);
+        if (!isEnabled(player) || supportsPaperAnimation(player)) restore(player, true);
+        return;
+      }
+
+      if (supportsPaperAnimation(player)) {
+        restore(player, true);
+        return;
+      }
+
+      e.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onInventoryClick(InventoryClickEvent e) {
+      if (!(e.getWhoClicked() instanceof Player)) {
+        return;
+      }
+      final Player player = (Player) e.getWhoClicked();
+      if (!areItemsStored(player.getUniqueId())) {
+        return;
+      }
+
+      if (isSwapOffhandClick(e) || isTemporaryOffhandShieldClick(e)) {
+        if (RegionTasks.isFolia() && !ownsLegacyShield(player)) {
+          discardLegacyShield(player.getUniqueId());
+          return;
+        }
+        e.setCancelled(true);
+        restore(player, true);
+      }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onItemDrop(PlayerDropItemEvent e) {
+      final Player p = e.getPlayer();
+      if (areItemsStored(p.getUniqueId())
+          && e.getItemDrop().getItemStack().getType() == Material.SHIELD) {
+        // Do not cancel here: this event can represent unrelated shield drops from
+        // inventory/hotbar.
+        // We only need to end legacy temporary-shield state immediately.
+        restore(p, true);
+      }
+    }
+  }
+
+  private class ConsumableLifecycleHandler implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onHeld(PlayerItemHeldEvent event) {
       if (!shouldHandleConsumable(event.getPlayer()) || !supportsPaperAnimation(event.getPlayer()))
