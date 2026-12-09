@@ -3,7 +3,7 @@ repos:
     hooks:
       - id: spotless-check
         name: Spotless check
-        entry: ./gradlew spotlessCheck
+        entry: ./gradlew --configuration-cache spotlessCheck
         language: system
         files: |
           (?x)^(

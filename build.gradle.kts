@@ -207,30 +207,20 @@ class ExpandBuildCommitAction(
     }
 }
 
-val pluginVersion = project.version.toString()
-val buildCommit =
-    runCatching {
-        val process =
-            ProcessBuilder("git", "rev-parse", "--short", "HEAD")
-                .directory(rootDir)
-                .redirectError(ProcessBuilder.Redirect.DISCARD)
-                .start()
-        val output = process.inputStream.bufferedReader().use { it.readText() }
-        val exitValue = process.waitFor()
+val gitShortHashProvider =
+    providers
+        .exec {
+            commandLine("git", "rev-parse", "--short", "HEAD")
+        }.standardOutput.asText
+        .map { it.trim() }
 
-        if (exitValue == 0) {
-            output.trim()
-        } else {
-            ""
-        }
-    }.getOrDefault("")
-val expandPluginVersionAction = ExpandPluginVersionAction(pluginVersion)
-val expandBuildCommitAction = ExpandBuildCommitAction(buildCommit)
+val pluginVersion = project.version.toString()
 tasks.named<Copy>("processResources") {
+    val buildCommit = runCatching { gitShortHashProvider.get() }.getOrDefault("")
     inputs.property("pluginVersion", pluginVersion)
     inputs.property("buildCommit", buildCommit)
-    filesMatching("plugin.yml", expandPluginVersionAction)
-    filesMatching("ocm-build.properties", expandBuildCommitAction)
+    filesMatching("plugin.yml", ExpandPluginVersionAction(pluginVersion))
+    filesMatching("ocm-build.properties", ExpandBuildCommitAction(buildCommit))
 }
 
 tasks.withType<JavaCompile>().configureEach {
@@ -308,6 +298,8 @@ kotlin {
 tasks.withType<KotlinCompile>().configureEach {
     mustRunAfter("spotlessCheck")
     compilerOptions.jvmTarget.set(JvmTarget.JVM_1_8)
+    // Kotlin uses 0 to select one code generation thread per available processor.
+    compilerOptions.freeCompilerArgs.add("-Xbackend-threads=0")
 }
 
 tasks.named<KotlinCompile>("compileKotlin") {
@@ -998,13 +990,6 @@ tasks.register("apiSmokeTest") {
 
 val versionStringProvider = providers.provider { project.version.toString() }
 val isReleaseProvider = versionStringProvider.map { !it.contains('-') }
-
-val gitShortHashProvider =
-    providers
-        .exec {
-            commandLine("git", "rev-parse", "--short", "HEAD")
-        }.standardOutput.asText
-        .map { it.trim() }
 
 val gitChangelogProvider =
     providers

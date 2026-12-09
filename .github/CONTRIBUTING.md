@@ -39,6 +39,8 @@ Before committing or opening a pull request, run:
 
 The hook checks formatting. Gradle `check` also compiles the integration and API smoke tests and runs the unit tests. Run the relevant live integration tests when behaviour, compatibility, or bug-fix work warrants them, such as `./gradlew integrationTest` or a targeted task like `./gradlew integrationTest1_19_2`.
 
+The hook and local builds share Gradle’s task-output cache. The hook also caches its task configuration. Kotlin recompiles affected sources incrementally. Gradle sizes its worker pool to the available processors, and Kotlin uses that count for JVM code generation.
+
 The current Kotest harness requires Java 17 or newer, including on legacy Paper. For 1.12 and 1.9.4 use Java 17 and an already prepared patched server jar, rather than launching the old bootstrap on Java 17:
 
 ```shell

@@ -38,7 +38,7 @@ This file holds always-on repository guidance and routing hints. Detailed workfl
 
 ## Build and validation quick reference
 
-- CI verifies the plugin with a single Gradle `build`, which checks formatting, compiles the integration and API smoke test sources, and runs unit tests before shading the plugin. Spotless uses default Google Java Format for all Java files under `src` and ktlint for Kotlin. Live server tests run separately. Development builds use `setup-gradle` for caching. During the `--build-cache` trial, compare task cache hits, cache transfer times and total job time across similar pull requests.
+- CI verifies the plugin with a single Gradle `build`, which checks formatting, compiles the integration and API smoke test sources, and runs unit tests before shading the plugin. Spotless uses default Google Java Format for all Java files under `src` and ktlint for Kotlin. Live server tests run separately. Local builds and CI enable Gradle’s task-output cache, and the formatting hook also uses the configuration cache. Development builds use `setup-gradle` for cache transfers. Compare task cache hits, cache transfer times and total job time across similar pull requests.
 - Download statistics generation uploads a Pages artefact. If deployment fails, rerun the failed deployment job while the artefact is available.
 - Full integration matrix: `./gradlew integrationTest`.
 - Use `-PintegrationTestStandalonePacketEventsJar=<jar>` to run the packet integration tests with an installed PacketEvents release. For a live network check, run `platformTest` with `-PplatformTestPacketEventsJar=<jar> -PplatformTestExpectedStandalonePacketEvents=true`. Omit the expected-standalone flag when testing the bundled fallback.
