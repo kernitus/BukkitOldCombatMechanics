@@ -6,23 +6,21 @@
 package kernitus.plugin.OldCombatMechanics.utilities.reflection;
 
 final class VersionComparator {
-    private VersionComparator() {
-    }
+  private VersionComparator() {}
 
-    static boolean isNewerOrEqualTo(
-            int currentMajor,
-            int currentMinor,
-            int currentPatch,
-            int targetMajor,
-            int targetMinor,
-            int targetPatch
-    ) {
-        if (currentMajor != targetMajor) {
-            return currentMajor > targetMajor;
-        }
-        if (currentMinor != targetMinor) {
-            return currentMinor > targetMinor;
-        }
-        return currentPatch >= targetPatch;
+  static boolean isNewerOrEqualTo(
+      int currentMajor,
+      int currentMinor,
+      int currentPatch,
+      int targetMajor,
+      int targetMinor,
+      int targetPatch) {
+    if (currentMajor != targetMajor) {
+      return currentMajor > targetMajor;
     }
+    if (currentMinor != targetMinor) {
+      return currentMinor > targetMinor;
+    }
+    return currentPatch >= targetPatch;
+  }
 }

@@ -5,6 +5,7 @@
  */
 package kernitus.plugin.OldCombatMechanics.module;
 
+import java.util.List;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.ConfigUtils;
 import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
@@ -16,40 +17,36 @@ import org.bukkit.event.inventory.PrepareItemCraftEvent;
 import org.bukkit.inventory.CraftingInventory;
 import org.bukkit.inventory.ItemStack;
 
-import java.util.List;
-
-/**
- * Makes the specified materials uncraftable.
- */
+/** Makes the specified materials uncraftable. */
 public class ModuleDisableCrafting extends OCMModule {
 
-    private List<Material> denied;
-    private String message;
+  private List<Material> denied;
+  private String message;
 
-    public ModuleDisableCrafting(OCMMain plugin) {
-        super(plugin, "disable-crafting");
-        reload();
+  public ModuleDisableCrafting(OCMMain plugin) {
+    super(plugin, "disable-crafting");
+    reload();
+  }
+
+  @Override
+  public void reload() {
+    denied = ConfigUtils.loadMaterialList(module(), "denied");
+    message = module().getBoolean("showMessage") ? module().getString("message") : null;
+  }
+
+  @EventHandler(priority = EventPriority.HIGHEST)
+  public void onPrepareItemCraft(PrepareItemCraftEvent e) {
+    final List<HumanEntity> viewers = e.getViewers();
+    if (viewers.size() == 0) return;
+
+    if (!isEnabled(viewers.get(0))) return;
+
+    final CraftingInventory inv = e.getInventory();
+    final ItemStack result = inv.getResult();
+
+    if (result != null && denied.contains(result.getType())) {
+      inv.setResult(null);
+      if (message != null) viewers.forEach(viewer -> Messenger.send(viewer, message));
     }
-
-    @Override
-    public void reload() {
-        denied = ConfigUtils.loadMaterialList(module(), "denied");
-        message = module().getBoolean("showMessage") ? module().getString("message") : null;
-    }
-
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onPrepareItemCraft(PrepareItemCraftEvent e) {
-        final List<HumanEntity> viewers = e.getViewers();
-        if (viewers.size() == 0) return;
-
-        if (!isEnabled(viewers.get(0))) return;
-
-        final CraftingInventory inv = e.getInventory();
-        final ItemStack result = inv.getResult();
-
-        if (result != null && denied.contains(result.getType())) {
-            inv.setResult(null);
-            if (message != null) viewers.forEach(viewer -> Messenger.send(viewer, message));
-        }
-    }
+  }
 }

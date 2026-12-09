@@ -13,71 +13,71 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * Fired after a player's stored modeset changes and before OldCombatMechanics reapplies module state.
+ * Fired after a player's stored modeset changes and before OldCombatMechanics reapplies module
+ * state.
  */
 public class PlayerModesetChangeEvent extends Event {
-    private static final HandlerList HANDLERS = new HandlerList();
+  private static final HandlerList HANDLERS = new HandlerList();
 
-    private final Player player;
-    private final World world;
-    private final String previousModeset;
-    private final String newModeset;
-    private final Reason reason;
+  private final Player player;
+  private final World world;
+  private final String previousModeset;
+  private final String newModeset;
+  private final Reason reason;
 
-    public PlayerModesetChangeEvent(
-            @NotNull Player player,
-            @NotNull World world,
-            @Nullable String previousModeset,
-            @Nullable String newModeset,
-            @NotNull Reason reason
-    ) {
-        this.player = player;
-        this.world = world;
-        this.previousModeset = previousModeset;
-        this.newModeset = newModeset;
-        this.reason = reason;
-    }
+  public PlayerModesetChangeEvent(
+      @NotNull Player player,
+      @NotNull World world,
+      @Nullable String previousModeset,
+      @Nullable String newModeset,
+      @NotNull Reason reason) {
+    this.player = player;
+    this.world = world;
+    this.previousModeset = previousModeset;
+    this.newModeset = newModeset;
+    this.reason = reason;
+  }
 
-    @NotNull
-    public Player getPlayer() {
-        return player;
-    }
+  @NotNull
+  public Player getPlayer() {
+    return player;
+  }
 
-    @NotNull
-    public World getWorld() {
-        return world;
-    }
+  @NotNull
+  public World getWorld() {
+    return world;
+  }
 
-    @Nullable
-    public String getPreviousModeset() {
-        return previousModeset;
-    }
+  @Nullable
+  public String getPreviousModeset() {
+    return previousModeset;
+  }
 
-    @Nullable
-    public String getNewModeset() {
-        return newModeset;
-    }
+  @Nullable
+  public String getNewModeset() {
+    return newModeset;
+  }
 
-    @NotNull
-    public Reason getReason() {
-        return reason;
-    }
+  @NotNull
+  public Reason getReason() {
+    return reason;
+  }
 
-    @NotNull
-    @Override
-    public HandlerList getHandlers() {
-        return HANDLERS;
-    }
+  @NotNull
+  @Override
+  public HandlerList getHandlers() {
+    return HANDLERS;
+  }
 
-    @NotNull
-    public static HandlerList getHandlerList() {
-        return HANDLERS;
-    }
+  @NotNull
+  public static HandlerList getHandlerList() {
+    return HANDLERS;
+  }
 
-    public enum Reason {
-        API,
-        COMMAND,
-        WORLD_CHANGE,
-        JOIN
-    }
+  public enum Reason {
+    API,
+    COMMAND,
+    WORLD_CHANGE,
+    JOIN
+  }
 }

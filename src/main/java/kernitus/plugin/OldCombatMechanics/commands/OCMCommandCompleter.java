@@ -5,6 +5,12 @@
  */
 package kernitus.plugin.OldCombatMechanics.commands;
 
+import static kernitus.plugin.OldCombatMechanics.commands.OCMCommandHandler.Subcommand;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.stream.Collectors;
 import kernitus.plugin.OldCombatMechanics.utilities.Config;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
@@ -14,54 +20,50 @@ import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
-import java.util.stream.Collectors;
-
-import static kernitus.plugin.OldCombatMechanics.commands.OCMCommandHandler.Subcommand;
-
-/**
- * Provides tab completion for OCM commands
- */
+/** Provides tab completion for OCM commands */
 public class OCMCommandCompleter implements TabCompleter {
 
-    @Nullable
-    @Override
-    public List<String> onTabComplete(@NotNull CommandSender sender, @NotNull Command command, @NotNull String label, @NotNull String[] args) {
-        final List<String> completions = new ArrayList<>();
+  @Nullable
+  @Override
+  public List<String> onTabComplete(
+      @NotNull CommandSender sender,
+      @NotNull Command command,
+      @NotNull String label,
+      @NotNull String[] args) {
+    final List<String> completions = new ArrayList<>();
 
-        if (args.length < 2) {
-            completions.addAll(Arrays.stream(Subcommand.values())
-                    .filter(arg -> arg.toString().startsWith(args[0]))
-                    .filter(arg -> OCMCommandHandler.checkPermissions(sender, arg))
-                    .map(Enum::toString).collect(Collectors.toList()));
-        } else if (args[0].equalsIgnoreCase(Subcommand.mode.toString())) {
-            if (args.length < 3) {
-                if (sender.hasPermission("oldcombatmechanics.mode.others")
-                        || sender.hasPermission("oldcombatmechanics.mode.own")
-                ) {
-                    if (sender instanceof Player) { // Get the modesets allowed in the world player is in
-                        completions.addAll(
-                                Config.getAllowedModesets((Player) sender)
-                                        .stream()
-                                        .filter(ms -> ms.startsWith(args[1]))
-                                        .collect(Collectors.toList()));
-                    } else {
-                        completions.addAll(Config.getModesets().keySet().stream()
-                                .filter(ms -> ms.startsWith(args[1]))
-                                .collect(Collectors.toList()));
-                    }
-                }
-            } else if (sender.hasPermission("oldcombatmechanics.mode.others")) {
-                completions.addAll(Bukkit.getOnlinePlayers().stream()
-                        .map(Player::getName)
-                        .filter(arg -> arg.startsWith(args[2]))
-                        .collect(Collectors.toList()));
-            }
-
+    if (args.length < 2) {
+      completions.addAll(
+          Arrays.stream(Subcommand.values())
+              .filter(arg -> arg.toString().startsWith(args[0]))
+              .filter(arg -> OCMCommandHandler.checkPermissions(sender, arg))
+              .map(Enum::toString)
+              .collect(Collectors.toList()));
+    } else if (args[0].equalsIgnoreCase(Subcommand.mode.toString())) {
+      if (args.length < 3) {
+        if (sender.hasPermission("oldcombatmechanics.mode.others")
+            || sender.hasPermission("oldcombatmechanics.mode.own")) {
+          if (sender instanceof Player) { // Get the modesets allowed in the world player is in
+            completions.addAll(
+                Config.getAllowedModesets((Player) sender).stream()
+                    .filter(ms -> ms.startsWith(args[1]))
+                    .collect(Collectors.toList()));
+          } else {
+            completions.addAll(
+                Config.getModesets().keySet().stream()
+                    .filter(ms -> ms.startsWith(args[1]))
+                    .collect(Collectors.toList()));
+          }
         }
-
-        return completions;
+      } else if (sender.hasPermission("oldcombatmechanics.mode.others")) {
+        completions.addAll(
+            Bukkit.getOnlinePlayers().stream()
+                .map(Player::getName)
+                .filter(arg -> arg.startsWith(args[2]))
+                .collect(Collectors.toList()));
+      }
     }
+
+    return completions;
+  }
 }

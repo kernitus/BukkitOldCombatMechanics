@@ -36,14 +36,7 @@ jobs:
       with:
         gradle-version: wrapper
 
-    - name: Determine if this is a release version
-      if: github.event_name == 'push'
-      run: |
-        IS_RELEASE=$(./gradlew -q printIsRelease)
-        echo "Is release? $IS_RELEASE"
-        echo "IS_RELEASE=$IS_RELEASE" >> "$GITHUB_ENV"
-
-    - name: Run Gradle Build
+    - name: Verify and build plugin
       run: ./gradlew build --build-cache
 
     - name: Archive jar file
@@ -51,6 +44,13 @@ jobs:
       with:
         name: OldCombatMechanics
         path: build/libs/OldCombatMechanics.jar
+
+    - name: Determine if this is a release version
+      if: github.event_name == 'push'
+      run: |
+        IS_RELEASE=$(./gradlew -q printIsRelease)
+        echo "Is release? $IS_RELEASE"
+        echo "IS_RELEASE=$IS_RELEASE" >> "$GITHUB_ENV"
 
     - name: Publish Snapshot to Hangar
       if: github.event_name == 'push' && env.IS_RELEASE == 'false'

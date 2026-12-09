@@ -7,29 +7,27 @@ package kernitus.plugin.OldCombatMechanics.module;
 
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 
-/**
- * A module to hide particles from sweep attacks.
- */
+/** A module to hide particles from sweep attacks. */
 public class ModuleSwordSweepParticles extends OCMModule {
 
-    private final Object particleListener;
+  private final Object particleListener;
 
-    public ModuleSwordSweepParticles(OCMMain plugin) {
-        super(plugin, "disable-sword-sweep-particles");
-        particleListener = plugin.getPacketSupport().sweepListener(
-                this::isEnabled,
-                player -> debug("Cancelled sweep particles", player)
-        );
-        reload();
-    }
+  public ModuleSwordSweepParticles(OCMMain plugin) {
+    super(plugin, "disable-sword-sweep-particles");
+    particleListener =
+        plugin
+            .getPacketSupport()
+            .sweepListener(this::isEnabled, player -> debug("Cancelled sweep particles", player));
+    reload();
+  }
 
-    @Override
-    public void reload() {
-        onListenerStateChanged(needsListener());
-    }
+  @Override
+  public void reload() {
+    onListenerStateChanged(needsListener());
+  }
 
-    @Override
-    public void onListenerStateChanged(boolean enabled) {
-        plugin.getPacketSupport().update("sweep particle suppression", particleListener, enabled);
-    }
+  @Override
+  public void onListenerStateChanged(boolean enabled) {
+    plugin.getPacketSupport().update("sweep particle suppression", particleListener, enabled);
+  }
 }

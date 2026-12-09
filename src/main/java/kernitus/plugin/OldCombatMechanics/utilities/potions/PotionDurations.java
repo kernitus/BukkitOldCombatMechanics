@@ -5,23 +5,21 @@
  */
 package kernitus.plugin.OldCombatMechanics.utilities.potions;
 
-/**
- * Hold information on duration of drinkable & splash version of a potion type
- */
+/** Hold information on duration of drinkable & splash version of a potion type */
 public final class PotionDurations {
-    private final int drinkable;
-    private final int splash;
+  private final int drinkable;
+  private final int splash;
 
-    public PotionDurations(int drinkable, int splash) {
-        this.drinkable = drinkable;
-        this.splash = splash;
-    }
+  public PotionDurations(int drinkable, int splash) {
+    this.drinkable = drinkable;
+    this.splash = splash;
+  }
 
-    public int drinkable() {
-        return drinkable;
-    }
+  public int drinkable() {
+    return drinkable;
+  }
 
-    public int splash() {
-        return splash;
-    }
+  public int splash() {
+    return splash;
+  }
 }

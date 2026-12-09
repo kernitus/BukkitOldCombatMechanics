@@ -7,15 +7,16 @@ package kernitus.plugin.OldCombatMechanics.utilities;
 
 /** Platform boundary only; individual optional APIs still need independent capability checks. */
 public final class PaperPlatform {
-    private PaperPlatform() {}
+  private PaperPlatform() {}
 
-    public static boolean isAvailable(ClassLoader serverClassLoader) {
-        try {
-            // Public Paper event, discovered without running its static initialiser.
-            Class.forName("com.destroystokyo.paper.event.entity.EntityAddToWorldEvent", false, serverClassLoader);
-            return true;
-        } catch (ClassNotFoundException | LinkageError unavailable) {
-            return false;
-        }
+  public static boolean isAvailable(ClassLoader serverClassLoader) {
+    try {
+      // Public Paper event, discovered without running its static initialiser.
+      Class.forName(
+          "com.destroystokyo.paper.event.entity.EntityAddToWorldEvent", false, serverClassLoader);
+      return true;
+    } catch (ClassNotFoundException | LinkageError unavailable) {
+      return false;
     }
+  }
 }

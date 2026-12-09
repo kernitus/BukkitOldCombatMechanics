@@ -35,8 +35,10 @@ plugins {
 }
 
 spotless {
-    // Avoid a noisy first formatter rollout; enforce Spotless on changed files.
-    // ratchetFrom("origin/master")
+    java {
+        target("src/**/*.java")
+        googleJavaFormat("1.30.0")
+    }
 
     kotlin {
         target("src/**/*.kt")
@@ -61,7 +63,7 @@ spotless {
 }
 
 tasks.named("check") {
-    dependsOn("spotlessCheck")
+    dependsOn("spotlessCheck", "integrationTestClasses", "apiSmokeTestClasses")
 }
 
 // Make sure javadocs are available to IDE
@@ -231,13 +233,18 @@ tasks.named<Copy>("processResources") {
     filesMatching("ocm-build.properties", expandBuildCommitAction)
 }
 
-tasks.withType<JavaCompile> {
+tasks.withType<JavaCompile>().configureEach {
+    mustRunAfter("spotlessCheck")
     options.encoding = "UTF-8"
     options.release.set(8)
+    // Java 8 and deprecated Bukkit APIs are required for older servers.
+    options.compilerArgs.addAll(listOf("-Xlint:divzero,empty,fallthrough,finally,-options,-removal", "-Werror"))
 }
 
 tasks.test {
+    mustRunAfter("integrationTestClasses", "apiSmokeTestClasses")
     useJUnitPlatform()
+    failFast = true
 }
 
 val packetAdapterPackage = "kernitus.plugin.OldCombatMechanics.packet.adapter"
@@ -275,6 +282,11 @@ val shadowJarTask =
         relocate("com.cryptomorin.xseries", "kernitus.plugin.OldCombatMechanics.lib.xseries")
     }
 
+// Keep packaging behind verification when both are requested by build.
+tasks.withType<ShadowJar>().configureEach {
+    mustRunAfter("check")
+}
+
 // For ingametesting
 
 /*
@@ -294,7 +306,12 @@ kotlin {
 }
 
 tasks.withType<KotlinCompile>().configureEach {
+    mustRunAfter("spotlessCheck")
     compilerOptions.jvmTarget.set(JvmTarget.JVM_1_8)
+}
+
+tasks.named<KotlinCompile>("compileKotlin") {
+    compilerOptions.freeCompilerArgs.add("-Xjdk-release=1.8")
 }
 
 val relocateIntegrationTestClasses =

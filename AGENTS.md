@@ -38,7 +38,7 @@ This file holds always-on repository guidance and routing hints. Detailed workfl
 
 ## Build and validation quick reference
 
-- CI verifies the plugin with a single Gradle `build`, which includes Spotless and unit tests. Development builds use `setup-gradle` for caching. During the `--build-cache` trial, compare task cache hits, cache transfer times and total job time across similar pull requests.
+- CI verifies the plugin with a single Gradle `build`, which checks formatting, compiles the integration and API smoke test sources, and runs unit tests before shading the plugin. Spotless uses default Google Java Format for all Java files under `src` and ktlint for Kotlin. Live server tests run separately. Development builds use `setup-gradle` for caching. During the `--build-cache` trial, compare task cache hits, cache transfer times and total job time across similar pull requests.
 - Download statistics generation uploads a Pages artefact. If deployment fails, rerun the failed deployment job while the artefact is available.
 - Full integration matrix: `./gradlew integrationTest`.
 - Use `-PintegrationTestStandalonePacketEventsJar=<jar>` to run the packet integration tests with an installed PacketEvents release. For a live network check, run `platformTest` with `-PplatformTestPacketEventsJar=<jar> -PplatformTestExpectedStandalonePacketEvents=true`. Omit the expected-standalone flag when testing the bundled fallback.
@@ -69,7 +69,7 @@ This file holds always-on repository guidance and routing hints. Detailed workfl
 - The 2.8.1 section in `CHANGELOG.md` contains curated sword consumption, offhand transfer and attack-range ownership fixes since 2.8.0. Copy this prose into Release Please PR #994 after its final automatic refresh, preserving the parsed structure and issue-reporting footer. The #976 reporter confirmed that the fixed build no longer consumes swords; separate resource-pack rendering checks remain unverified. Preserve historical release notes and their legacy limitations.
 - Legacy fake players have dedicated 1.9 and 1.12 implementations; use focused native-flight validation when changing legacy projectiles.
 - Java 8 compatibility is required for main code. Avoid APIs such as records, pattern matching, `Stream.toList()`, and `Set.of`/`List.of` in Java 8-targeted code.
-- Compilation requires JDK 25 and the pinned Paper API. Main Java/Kotlin compilation targets Java 8 (`options.release.set(8)`, Kotlin `jvmTarget = 1.8`).
+- Compilation requires JDK 25 and the pinned Paper API. Production Java and Kotlin compile against the Java 8 JDK API using `--release 8` and `-Xjdk-release=1.8` respectively.
 - The current Kotest harness requires Java 17 or newer. Legacy 1.12 and 1.9.4 runs must override `integrationTestJavaVersionLegacyPre13=17` and use `integrationTestServerJar=run/<version>/cache/patched_<version>.jar`; Java 8 startup uses the independent `platformTest` observer.
 - Pre-1.13 integration-test versions use `integrationTestJavaVersionLegacyPre13` (default 8); modern versions use Java 25 for `>=1.20.5` and Java 17 otherwise.
 - Legacy vanilla jars for `<=1.12` are downloaded by `downloadVanilla<version>` into `run/<version>/cache/mojang_<version>.jar`.

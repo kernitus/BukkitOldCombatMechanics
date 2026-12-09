@@ -5,5 +5,13 @@ repos:
         name: Spotless check
         entry: ./gradlew spotlessCheck
         language: system
+        files: |
+          (?x)^(
+            src/.*\.(java|kt) |
+            gradle/.* |
+            [^/]+\.(gradle\.kts|md|ya?ml|properties) |
+            gradlew(?:\.bat)? |
+            \.(editorconfig|gitattributes)
+          )$
         pass_filenames: false
         require_serial: true

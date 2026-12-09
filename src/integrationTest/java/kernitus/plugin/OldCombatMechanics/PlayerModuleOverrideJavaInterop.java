@@ -5,20 +5,20 @@
  */
 package kernitus.plugin.OldCombatMechanics;
 
-import kernitus.plugin.OldCombatMechanics.api.OldCombatMechanicsAPI;
 import java.util.HashMap;
 import java.util.Map;
+import kernitus.plugin.OldCombatMechanics.api.OldCombatMechanicsAPI;
 import org.bukkit.entity.Player;
 
 final class PlayerModuleOverrideJavaInterop {
 
-    private PlayerModuleOverrideJavaInterop() {
-    }
+  private PlayerModuleOverrideJavaInterop() {}
 
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    static void setOverridesWithNullValue(OldCombatMechanicsAPI api, Player player, String moduleName) {
-        Map overrides = new HashMap();
-        overrides.put(moduleName, null);
-        api.setModuleOverridesForPlayer(player, overrides);
-    }
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  static void setOverridesWithNullValue(
+      OldCombatMechanicsAPI api, Player player, String moduleName) {
+    Map overrides = new HashMap();
+    overrides.put(moduleName, null);
+    api.setModuleOverridesForPlayer(player, overrides);
+  }
 }

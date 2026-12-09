@@ -10,31 +10,29 @@ import org.bukkit.entity.Entity;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.entity.EntityDamageEvent;
 
-/**
- * Bring back old fire burning delay behaviour
- */
+/** Bring back old fire burning delay behaviour */
 public class ModuleOldBurnDelay extends OCMModule {
 
-    private int fireTicks;
+  private int fireTicks;
 
-    public ModuleOldBurnDelay(OCMMain plugin) {
-        super(plugin, "old-burn-delay");
-        reload();
+  public ModuleOldBurnDelay(OCMMain plugin) {
+    super(plugin, "old-burn-delay");
+    reload();
+  }
+
+  @Override
+  public void reload() {
+    fireTicks = module().getInt("fire-ticks");
+  }
+
+  @EventHandler
+  public void onFireTick(EntityDamageEvent e) {
+    if (e.getCause() == EntityDamageEvent.DamageCause.FIRE) {
+      final Entity entity = e.getEntity();
+      if (!isEnabled(entity)) return;
+
+      entity.setFireTicks(fireTicks);
+      debug("Setting fire ticks to " + fireTicks, entity);
     }
-
-    @Override
-    public void reload() {
-        fireTicks = module().getInt("fire-ticks");
-    }
-
-    @EventHandler
-    public void onFireTick(EntityDamageEvent e) {
-        if (e.getCause() == EntityDamageEvent.DamageCause.FIRE) {
-            final Entity entity = e.getEntity();
-            if(!isEnabled(entity)) return;
-
-            entity.setFireTicks(fireTicks);
-            debug("Setting fire ticks to " + fireTicks, entity);
-        }
-    }
+  }
 }

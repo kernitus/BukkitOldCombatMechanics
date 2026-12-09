@@ -34,11 +34,10 @@ pre-commit run --all-files
 Before committing or opening a pull request, run:
 
 ```shell
-./gradlew spotlessCheck
 ./gradlew check
 ```
 
-Also run the relevant integration tests when behaviour, compatibility, or bug-fix work warrants them, such as `./gradlew integrationTest` or a targeted task like `./gradlew integrationTest1_19_2`.
+The hook checks formatting. Gradle `check` also compiles the integration and API smoke tests and runs the unit tests. Run the relevant live integration tests when behaviour, compatibility, or bug-fix work warrants them, such as `./gradlew integrationTest` or a targeted task like `./gradlew integrationTest1_19_2`.
 
 The current Kotest harness requires Java 17 or newer, including on legacy Paper. For 1.12 and 1.9.4 use Java 17 and an already prepared patched server jar, rather than launching the old bootstrap on Java 17:
 
@@ -65,6 +64,6 @@ There is relative freedom when it codes to coding style, but please adhere to th
 * Use internal utilies where possible. There is a `Messenger` class for sending messages to users or console, a `Reflector` class for simple reflection, and `DualVersionedMaterial` for support across minecraft versions where the Bukkit item names have changed. There are many more in the `utilities` package, the usage of which can be found in already existing modules.
 
 ## Formatting
-The repository root `.editorconfig` is the source of truth for IntelliJ and EditorConfig-aware editors. Use `./gradlew spotlessCheck` to verify formatting and `./gradlew spotlessApply` to apply formatting fixes.
+Spotless applies Google Java Format with its default style to all Java sources and ktlint to Kotlin sources and Gradle Kotlin scripts. Run `./gradlew spotlessApply` to format changes or `./gradlew spotlessCheck` to check them. Both commands work from the terminal.
 
-Java is not formatted with Google Java Format. Continue to follow the repository IntelliJ/EditorConfig style for Java changes.
+Java compilation treats integer division by a constant zero, empty statements after `if`, unintended switch fall-through and `finally` blocks that cannot complete normally as errors. Production Java and Kotlin code must use JDK APIs available in Java 8.

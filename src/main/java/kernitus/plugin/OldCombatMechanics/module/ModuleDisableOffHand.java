@@ -5,6 +5,9 @@
  */
 package kernitus.plugin.OldCombatMechanics.module;
 
+import java.util.Collection;
+import java.util.List;
+import java.util.function.BiPredicate;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.ConfigUtils;
 import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
@@ -16,8 +19,8 @@ import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.inventory.ClickType;
-import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryAction;
+import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
@@ -26,173 +29,161 @@ import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
 
-import java.util.Collection;
-import java.util.List;
-import java.util.function.BiPredicate;
-
-/**
- * Disables usage of the off-hand.
- */
+/** Disables usage of the off-hand. */
 public class ModuleDisableOffHand extends OCMModule {
 
-    private static final int OFFHAND_SLOT = 40;
-    private List<Material> materials;
-    private String deniedMessage;
-    private BlockType blockType;
+  private static final int OFFHAND_SLOT = 40;
+  private List<Material> materials;
+  private String deniedMessage;
+  private BlockType blockType;
 
-    public ModuleDisableOffHand(OCMMain plugin) {
-        super(plugin, "disable-offhand");
-        reload();
+  public ModuleDisableOffHand(OCMMain plugin) {
+    super(plugin, "disable-offhand");
+    reload();
+  }
+
+  @Override
+  public void reload() {
+    blockType = module().getBoolean("whitelist") ? BlockType.WHITELIST : BlockType.BLACKLIST;
+    materials = ConfigUtils.loadMaterialList(module(), "items");
+    deniedMessage = module().getString("denied-message");
+  }
+
+  private void sendDeniedMessage(CommandSender sender) {
+    if (!deniedMessage.trim().isEmpty()) Messenger.send(sender, deniedMessage);
+  }
+
+  @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+  public void onSwapHandItems(PlayerSwapHandItemsEvent e) {
+    final Player player = e.getPlayer();
+    if (isEnabled(player) && isItemBlocked(e.getOffHandItem())) {
+      e.setCancelled(true);
+      sendDeniedMessage(player);
     }
+  }
 
-    @Override
-    public void reload() {
-        blockType = module().getBoolean("whitelist") ? BlockType.WHITELIST : BlockType.BLACKLIST;
-        materials = ConfigUtils.loadMaterialList(module(), "items");
-        deniedMessage = module().getString("denied-message");
-    }
+  @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+  public void onInventoryClick(InventoryClickEvent e) {
+    final HumanEntity player = e.getWhoClicked();
+    if (!isEnabled(player)) return;
+    final ClickType clickType = e.getClick();
 
-    private void sendDeniedMessage(CommandSender sender) {
-        if (!deniedMessage.trim().isEmpty())
-            Messenger.send(sender, deniedMessage);
-    }
-
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
-    public void onSwapHandItems(PlayerSwapHandItemsEvent e) {
-        final Player player = e.getPlayer();
-        if (isEnabled(player) && isItemBlocked(e.getOffHandItem())) {
-            e.setCancelled(true);
-            sendDeniedMessage(player);
+    try {
+      if (clickType == ClickType.SWAP_OFFHAND) {
+        // The clicked stack enters the offhand; the cursor is unrelated to this swap.
+        if (isItemBlocked(e.getCurrentItem())) {
+          e.setResult(Event.Result.DENY);
+          sendDeniedMessage(player);
         }
+        return;
+      }
+    } catch (NoSuchFieldError ignored) {
+    } // For versions below 1.16
+
+    final Inventory clickedInventory = e.getClickedInventory();
+    if (clickedInventory == null) return;
+    final InventoryType inventoryType = clickedInventory.getType();
+    // Source inventory must be PLAYER
+    if (inventoryType != InventoryType.PLAYER) return;
+
+    if (e.getInventory().getType() != InventoryType.CRAFTING) return;
+
+    // Prevent shift-clicking a shield into the offhand item slot
+    final ItemStack currentItem = e.getCurrentItem();
+    if (currentItem != null
+        && currentItem.getType() == Material.SHIELD
+        && isItemBlocked(currentItem)
+        && e.getSlot() != OFFHAND_SLOT
+        && player.getInventory().getItemInOffHand().getType() == Material.AIR
+        && e.isShiftClick()) {
+      e.setResult(Event.Result.DENY);
+      sendDeniedMessage(player);
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
-    public void onInventoryClick(InventoryClickEvent e) {
-        final HumanEntity player = e.getWhoClicked();
-        if (!isEnabled(player))
-            return;
-        final ClickType clickType = e.getClick();
+    if (e.getSlot() != OFFHAND_SLOT) return;
 
-        try {
-            if (clickType == ClickType.SWAP_OFFHAND) {
-                // The clicked stack enters the offhand; the cursor is unrelated to this swap.
-                if (isItemBlocked(e.getCurrentItem())) {
-                    e.setResult(Event.Result.DENY);
-                    sendDeniedMessage(player);
-                }
-                return;
-            }
-        } catch (NoSuchFieldError ignored) {
-        } // For versions below 1.16
+    final ItemStack incoming;
+    if (clickType == ClickType.NUMBER_KEY) {
+      incoming = clickedInventory.getItem(e.getHotbarButton());
+    } else {
+      final InventoryAction action = e.getAction();
+      if (action != InventoryAction.PLACE_ALL
+          && action != InventoryAction.PLACE_ONE
+          && action != InventoryAction.PLACE_SOME
+          && action != InventoryAction.SWAP_WITH_CURSOR)
+        return; // Taking or dropping an item does not put the cursor into the offhand.
+      incoming = e.getCursor();
+    }
+    if (isItemBlocked(incoming)) {
+      e.setResult(Event.Result.DENY);
+      sendDeniedMessage(player);
+    }
+  }
 
-        final Inventory clickedInventory = e.getClickedInventory();
-        if (clickedInventory == null)
-            return;
-        final InventoryType inventoryType = clickedInventory.getType();
-        // Source inventory must be PLAYER
-        if (inventoryType != InventoryType.PLAYER)
-            return;
+  @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+  public void onInventoryDrag(InventoryDragEvent e) {
+    final HumanEntity player = e.getWhoClicked();
+    if (!isEnabled(player)
+        || e.getInventory().getType() != InventoryType.CRAFTING
+        || !e.getInventorySlots().contains(OFFHAND_SLOT)) return;
 
-        if (e.getInventory().getType() != InventoryType.CRAFTING)
-            return;
+    if (isItemBlocked(e.getOldCursor())) {
+      e.setResult(Event.Result.DENY);
+      sendDeniedMessage(player);
+    }
+  }
 
-        // Prevent shift-clicking a shield into the offhand item slot
-        final ItemStack currentItem = e.getCurrentItem();
-        if (currentItem != null
-                && currentItem.getType() == Material.SHIELD
-                && isItemBlocked(currentItem)
-                && e.getSlot() != OFFHAND_SLOT
-                && player.getInventory().getItemInOffHand().getType() == Material.AIR
-                && e.isShiftClick()) {
-            e.setResult(Event.Result.DENY);
-            sendDeniedMessage(player);
-        }
+  @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+  public void onWorldChange(PlayerChangedWorldEvent e) {
+    onModesetChange(e.getPlayer());
+  }
 
-        if (e.getSlot() != OFFHAND_SLOT)
-            return;
+  @Override
+  public void onModesetChange(Player player) {
+    if (!isEnabled(player)) return;
 
-        final ItemStack incoming;
-        if (clickType == ClickType.NUMBER_KEY) {
-            incoming = clickedInventory.getItem(e.getHotbarButton());
-        } else {
-            final InventoryAction action = e.getAction();
-            if (action != InventoryAction.PLACE_ALL && action != InventoryAction.PLACE_ONE
-                    && action != InventoryAction.PLACE_SOME && action != InventoryAction.SWAP_WITH_CURSOR)
-                return; // Taking or dropping an item does not put the cursor into the offhand.
-            incoming = e.getCursor();
-        }
-        if (isItemBlocked(incoming)) {
-            e.setResult(Event.Result.DENY);
-            sendDeniedMessage(player);
-        }
+    final PlayerInventory inventory = player.getInventory();
+    final ItemStack offHandItem = inventory.getItemInOffHand();
+
+    if (isItemBlocked(offHandItem)) {
+      sendDeniedMessage(player);
+      inventory.setItemInOffHand(new ItemStack(Material.AIR));
+      if (!inventory.addItem(offHandItem).isEmpty())
+        player.getWorld().dropItemNaturally(player.getLocation(), offHandItem);
+    }
+  }
+
+  private boolean isItemBlocked(ItemStack item) {
+    if (item == null || item.getType() == Material.AIR) {
+      return false;
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
-    public void onInventoryDrag(InventoryDragEvent e) {
-        final HumanEntity player = e.getWhoClicked();
-        if (!isEnabled(player)
-                || e.getInventory().getType() != InventoryType.CRAFTING
-                || !e.getInventorySlots().contains(OFFHAND_SLOT))
-            return;
+    return !blockType.isAllowed(materials, item.getType());
+  }
 
-        if (isItemBlocked(e.getOldCursor())) {
-            e.setResult(Event.Result.DENY);
-            sendDeniedMessage(player);
-        }
+  private enum BlockType {
+    WHITELIST(Collection::contains),
+    BLACKLIST(not(Collection::contains));
+
+    private final BiPredicate<Collection<Material>, Material> filter;
+
+    BlockType(BiPredicate<Collection<Material>, Material> filter) {
+      this.filter = filter;
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
-    public void onWorldChange(PlayerChangedWorldEvent e) {
-        onModesetChange(e.getPlayer());
+    /**
+     * Checks whether the given material is allowed.
+     *
+     * @param list the list to use for checking
+     * @param toCheck the material to check
+     * @return true if the item is allowed, based on the list and the current mode
+     */
+    boolean isAllowed(Collection<Material> list, Material toCheck) {
+      return filter.test(list, toCheck);
     }
+  }
 
-    @Override
-    public void onModesetChange(Player player) {
-        if (!isEnabled(player))
-            return;
-
-        final PlayerInventory inventory = player.getInventory();
-        final ItemStack offHandItem = inventory.getItemInOffHand();
-
-        if (isItemBlocked(offHandItem)) {
-            sendDeniedMessage(player);
-            inventory.setItemInOffHand(new ItemStack(Material.AIR));
-            if (!inventory.addItem(offHandItem).isEmpty())
-                player.getWorld().dropItemNaturally(player.getLocation(), offHandItem);
-        }
-    }
-
-    private boolean isItemBlocked(ItemStack item) {
-        if (item == null || item.getType() == Material.AIR) {
-            return false;
-        }
-
-        return !blockType.isAllowed(materials, item.getType());
-    }
-
-    private enum BlockType {
-        WHITELIST(Collection::contains),
-        BLACKLIST(not(Collection::contains));
-
-        private final BiPredicate<Collection<Material>, Material> filter;
-
-        BlockType(BiPredicate<Collection<Material>, Material> filter) {
-            this.filter = filter;
-        }
-
-        /**
-         * Checks whether the given material is allowed.
-         *
-         * @param list    the list to use for checking
-         * @param toCheck the material to check
-         * @return true if the item is allowed, based on the list and the current mode
-         */
-        boolean isAllowed(Collection<Material> list, Material toCheck) {
-            return filter.test(list, toCheck);
-        }
-    }
-
-    private static <T, U> BiPredicate<T, U> not(BiPredicate<T, U> predicate) {
-        return predicate.negate();
-    }
+  private static <T, U> BiPredicate<T, U> not(BiPredicate<T, U> predicate) {
+    return predicate.negate();
+  }
 }

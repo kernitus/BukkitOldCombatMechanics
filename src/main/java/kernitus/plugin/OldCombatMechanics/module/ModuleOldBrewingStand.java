@@ -14,33 +14,31 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.inventory.Inventory;
 
-/**
- * Makes brewing stands not require fuel.
- */
+/** Makes brewing stands not require fuel. */
 public class ModuleOldBrewingStand extends OCMModule {
 
-    public ModuleOldBrewingStand(OCMMain plugin) {
-        super(plugin, "old-brewing-stand");
-    }
+  public ModuleOldBrewingStand(OCMMain plugin) {
+    super(plugin, "old-brewing-stand");
+  }
 
-    @EventHandler
-    public void onInventoryOpen(InventoryOpenEvent e) {
-        // Set max fuel when they open brewing stand
-        // If they run out, they can just close and open it again
-        if (!isEnabled(e.getPlayer())) return;
+  @EventHandler
+  public void onInventoryOpen(InventoryOpenEvent e) {
+    // Set max fuel when they open brewing stand
+    // If they run out, they can just close and open it again
+    if (!isEnabled(e.getPlayer())) return;
 
-        final Inventory inventory = e.getInventory();
-        final Location location = inventory.getLocation();
-        if (location == null) return;
+    final Inventory inventory = e.getInventory();
+    final Location location = inventory.getLocation();
+    if (location == null) return;
 
-        final Block block = location.getBlock();
-        final BlockState blockState = block.getState();
+    final Block block = location.getBlock();
+    final BlockState blockState = block.getState();
 
-        if (!(blockState instanceof BrewingStand)) return;
+    if (!(blockState instanceof BrewingStand)) return;
 
-        final BrewingStand brewingStand = (BrewingStand) blockState;
+    final BrewingStand brewingStand = (BrewingStand) blockState;
 
-        brewingStand.setFuelLevel(20);
-        brewingStand.update();
-    }
+    brewingStand.setFuelLevel(20);
+    brewingStand.update();
+  }
 }

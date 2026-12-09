@@ -16,84 +16,89 @@ import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 
 public class PlaceholderAPIHook implements Hook {
-    private PlaceholderExpansion expansion;
+  private PlaceholderExpansion expansion;
 
-    @Override
-    public void init(OCMMain plugin) {
-        expansion = new PlaceholderExpansion() {
-            @Override
-            public boolean canRegister() {
-                return true;
+  @Override
+  public void init(OCMMain plugin) {
+    expansion =
+        new PlaceholderExpansion() {
+          @Override
+          public boolean canRegister() {
+            return true;
+          }
+
+          @Override
+          public boolean persist() {
+            return true;
+          }
+
+          @Override
+          public @NotNull String getIdentifier() {
+            return "ocm";
+          }
+
+          @Override
+          public @NotNull String getAuthor() {
+            return String.join(", ", plugin.getDescription().getAuthors());
+          }
+
+          @Override
+          public @NotNull String getVersion() {
+            return plugin.getDescription().getVersion();
+          }
+
+          @Override
+          public String onPlaceholderRequest(Player player, @NotNull String identifier) {
+            if (player == null) return null;
+
+            switch (identifier) {
+              case "modeset":
+                return getModeset(player);
+              case "gapple_cooldown":
+                return getGappleCooldown(player);
+              case "napple_cooldown":
+                return getNappleCooldown(player);
+              case "enderpearl_cooldown":
+                return getEnderpearlCooldown(player);
             }
 
-            @Override
-            public boolean persist() {
-                return true;
-            }
+            return null;
+          }
 
-            @Override
-            public @NotNull String getIdentifier() {
-                return "ocm";
-            }
+          private String getGappleCooldown(Player player) {
+            final long seconds =
+                ModuleGoldenApple.getInstance().getGappleCooldown(player.getUniqueId());
+            return seconds > 0 ? String.valueOf(seconds) : "None";
+          }
 
-            @Override
-            public @NotNull String getAuthor() {
-                return String.join(", ", plugin.getDescription().getAuthors());
-            }
+          private String getNappleCooldown(Player player) {
+            final long seconds =
+                ModuleGoldenApple.getInstance().getNappleCooldown(player.getUniqueId());
+            return seconds > 0 ? String.valueOf(seconds) : "None";
+          }
 
-            @Override
-            public @NotNull String getVersion() {
-                return plugin.getDescription().getVersion();
-            }
+          private String getEnderpearlCooldown(Player player) {
+            final long seconds =
+                ModuleDisableEnderpearlCooldown.getInstance()
+                    .getEnderpearlCooldown(player.getUniqueId());
+            return seconds > 0 ? String.valueOf(seconds) : "None";
+          }
 
-            @Override
-            public String onPlaceholderRequest(Player player, @NotNull String identifier) {
-                if (player == null) return null;
-
-                switch (identifier) {
-                    case "modeset":
-                        return getModeset(player);
-                    case "gapple_cooldown":
-                        return getGappleCooldown(player);
-                    case "napple_cooldown":
-                        return getNappleCooldown(player);
-                    case "enderpearl_cooldown":
-                        return getEnderpearlCooldown(player);
-                }
-
-                return null;
-            }
-
-            private String getGappleCooldown(Player player) {
-                final long seconds = ModuleGoldenApple.getInstance().getGappleCooldown(player.getUniqueId());
-                return seconds > 0 ? String.valueOf(seconds) : "None";
-            }
-
-            private String getNappleCooldown(Player player) {
-                final long seconds = ModuleGoldenApple.getInstance().getNappleCooldown(player.getUniqueId());
-                return seconds > 0 ? String.valueOf(seconds) : "None";
-            }
-
-            private String getEnderpearlCooldown(Player player) {
-                final long seconds = ModuleDisableEnderpearlCooldown.getInstance().getEnderpearlCooldown(player.getUniqueId());
-                return seconds > 0 ? String.valueOf(seconds) : "None";
-            }
-
-            private String getModeset(Player player) {
-                final PlayerData playerData = PlayerStorage.getPlayerData(player.getUniqueId());
-                String modeName = playerData.getModesetForWorld(player.getWorld().getUID());
-                if (modeName == null || modeName.isEmpty()) modeName = "unknown";
-                return modeName;
-            }
+          private String getModeset(Player player) {
+            final PlayerData playerData = PlayerStorage.getPlayerData(player.getUniqueId());
+            String modeName = playerData.getModesetForWorld(player.getWorld().getUID());
+            if (modeName == null || modeName.isEmpty()) modeName = "unknown";
+            return modeName;
+          }
         };
 
-        expansion.register();
-    }
+    expansion.register();
+  }
 
-    @Override
-    public void deinit(OCMMain plugin) {
-        if (expansion != null) {
-            expansion.unregister();
-        }
+  @Override
+  public void deinit(OCMMain plugin) {
+    if (expansion != null) {
+      expansion.unregister();
     }
+  }
 }

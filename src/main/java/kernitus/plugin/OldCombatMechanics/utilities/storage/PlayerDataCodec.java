@@ -6,6 +6,8 @@
 
 package kernitus.plugin.OldCombatMechanics.utilities.storage;
 
+import java.util.Map;
+import java.util.UUID;
 import org.bson.BsonReader;
 import org.bson.BsonWriter;
 import org.bson.Document;
@@ -14,31 +16,28 @@ import org.bson.codecs.DecoderContext;
 import org.bson.codecs.DocumentCodec;
 import org.bson.codecs.EncoderContext;
 
-import java.util.Map;
-import java.util.UUID;
-
 public class PlayerDataCodec implements Codec<PlayerData> {
-    private static final DocumentCodec DOCUMENT_CODEC = new DocumentCodec();
+  private static final DocumentCodec DOCUMENT_CODEC = new DocumentCodec();
 
-    @Override
-    public void encode(BsonWriter writer, PlayerData value, EncoderContext encoderContext) {
-        final Document document = new Document();
-        Document modesetByWorldDoc = new Document();
-        for (Map.Entry<UUID, String> entry : value.getModesetByWorld().entrySet()) {
-            modesetByWorldDoc.put(entry.getKey().toString(), entry.getValue());
-        }
-        document.put("modesetByWorld", modesetByWorldDoc);
-        DOCUMENT_CODEC.encode(writer, document, encoderContext);
+  @Override
+  public void encode(BsonWriter writer, PlayerData value, EncoderContext encoderContext) {
+    final Document document = new Document();
+    Document modesetByWorldDoc = new Document();
+    for (Map.Entry<UUID, String> entry : value.getModesetByWorld().entrySet()) {
+      modesetByWorldDoc.put(entry.getKey().toString(), entry.getValue());
     }
+    document.put("modesetByWorld", modesetByWorldDoc);
+    DOCUMENT_CODEC.encode(writer, document, encoderContext);
+  }
 
-    @Override
-    public Class<PlayerData> getEncoderClass() {
-        return PlayerData.class;
-    }
+  @Override
+  public Class<PlayerData> getEncoderClass() {
+    return PlayerData.class;
+  }
 
-    @Override
-    public PlayerData decode(BsonReader reader, DecoderContext decoderContext) {
-        final Document document = DOCUMENT_CODEC.decode(reader, decoderContext);
-        return PlayerData.fromDocument(document);
-    }
+  @Override
+  public PlayerData decode(BsonReader reader, DecoderContext decoderContext) {
+    final Document document = DOCUMENT_CODEC.decode(reader, decoderContext);
+    return PlayerData.fromDocument(document);
+  }
 }
