@@ -53,6 +53,25 @@ class PacketLifecycleTest :
             lifecycle.close()
             backend.calls.count { it == "unregister" } shouldBe 1
         }
+        "a listener constructor linkage failure leaves other packet features available" {
+            val warnings = mutableListOf<String>()
+            val lifecycle = PacketLifecycle(RecordingBackend(null), warnings::add)
+            lifecycle.load()
+            lifecycle.initialise()
+            var attempts = 0
+            repeat(2) {
+                lifecycle.createListener("sounds") {
+                    attempts++
+                    throw NoSuchMethodError("listener constructor")
+                } shouldBe null
+            }
+            attempts shouldBe 1
+            val particles = checkNotNull(lifecycle.createListener("particles") { Any() })
+            lifecycle.update("particles", particles, true)
+            lifecycle.isActive(particles) shouldBe true
+            warnings.size shouldBe 1
+            lifecycle.close()
+        }
     })
 
 private class RecordingBackend(

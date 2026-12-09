@@ -5,7 +5,6 @@
  */
 package kernitus.plugin.OldCombatMechanics
 
-import com.github.retrooper.packetevents.event.PacketListenerAbstract
 import io.kotest.common.ExperimentalKotest
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
@@ -39,16 +38,16 @@ class PacketLifecycleIntegrationTest :
                 }
                 val lifecycle =
                     PacketLifecycle(
-                        object : PacketLifecycle.Backend<PacketListenerAbstract> {
+                        object : PacketLifecycle.Backend<Any> {
                             override fun acquire() = call("acquire")
 
                             override fun load() = call("load")
 
                             override fun initialise() = call("initialise")
 
-                            override fun register(listener: PacketListenerAbstract) = call("register")
+                            override fun register(listener: Any) = call("register")
 
-                            override fun unregister(listener: PacketListenerAbstract) = call("unregister")
+                            override fun unregister(listener: Any) = call("unregister")
 
                             override fun terminate() = call("terminate")
                         },
@@ -74,7 +73,7 @@ class PacketLifecycleIntegrationTest :
                     supportField.set(ocm, support)
                     support.load()
                     support.initialise()
-                    val listener = object : PacketListenerAbstract() {}
+                    val listener = Any()
                     support.update("injected consumer", listener, true)
                     support.update("injected consumer", listener, false)
                     if (failingStage == "terminate") support.close()

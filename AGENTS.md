@@ -34,13 +34,14 @@ This file holds always-on repository guidance and routing hints. Detailed workfl
 - JDKs used locally: 8, 11, 17, 25.
 - Main integration tests live in `src/integrationTest/kotlin` and are packaged into `OldCombatMechanics-<version>-tests.jar`.
 - Entrypoint test plugin class: `kernitus.plugin.OldCombatMechanics.OCMTestMain`.
-- PacketEvents is shaded into the main plugin; integration tests resolve PacketEvents from that shaded copy rather than injecting a separate external packet library.
+- The main jar contains a relocated PacketEvents fallback. Its two packet adapters are built from the same source. Keep PacketEvents types behind the adapters so modules work with either the server plugin or the bundled copy.
 
 ## Build and validation quick reference
 
 - CI verifies the plugin with a single Gradle `build`, which includes Spotless and unit tests. Development builds use `setup-gradle` for caching. During the `--build-cache` trial, compare task cache hits, cache transfer times and total job time across similar pull requests.
 - Download statistics generation uploads a Pages artefact. If deployment fails, rerun the failed deployment job while the artefact is available.
 - Full integration matrix: `./gradlew integrationTest`.
+- Use `-PintegrationTestStandalonePacketEventsJar=<jar>` to run the packet integration tests with an installed PacketEvents release. For a live network check, run `platformTest` with `-PplatformTestPacketEventsJar=<jar> -PplatformTestExpectedStandalonePacketEvents=true`. Omit the expected-standalone flag when testing the bundled fallback.
 - Selected versions: `./gradlew integrationTest -PintegrationTestVersions=1.19.2,1.21.11,1.12`.
 - A single-version integration run can use `-PintegrationTestServerJar=build/test-servers/<server>.jar` to exercise a local Paper-compatible server such as Purpur.
 - Matrix task examples: `integrationTest1_19_2`, `integrationTest1_21_11`, `integrationTest1_12`, `integrationTest1_9`.
@@ -77,7 +78,7 @@ This file holds always-on repository guidance and routing hints. Detailed workfl
 
 - Startup requires the public Paper `EntityAddToWorldEvent` marker, discovered without initialisation before PacketEvents loads. Unsupported platforms are rejected before configuration, storage or modules initialise. `platformTest` runs an independent observer with `platformTestVersion`, `platformTestServerJar`, `platformTestJavaVersion`, `platformTestExpectedPaper` and optional `platformTestRunName` overrides; it requires fresh OCM data in `run/platform-<run-name>` (the version by default). Paper 1.9.4 passed startup validation on Java 8 and is the user-approved representative for the claimed 1.9 range. The observer checks PacketSupport acquisition and readiness, readiness release and storage release on disable, and absence of packet support and API acquisition on rejected platforms.
 
-- PacketEvents lifecycle failures are contained by `PacketSupport` and `PacketLifecycle`. Acquired backends are terminated at most once and listeners are tracked by identity; failed stages and consumers remain disabled across reload, with bounded named warnings. Packet-dependent sword client detection requires a ready backend. Chooser public actions execute once per call and discover reflective fallbacks only after a compatibility failure. `PacketLifecycleIntegrationTest` injects backend failures, reloads OCM and invokes a genuine native player attack; packet cancellation fixtures remain synthetic.
+- `PacketSupport` checks the standalone PacketEvents API during load and checks its readiness during enable. On failure it starts the bundled backend and logs the reason. OCM owns only its listeners on a shared instance. `PacketLifecycle` tracks listeners by identity and contains failures across reload. Packet-dependent sword client detection requires a ready backend. Chooser public actions execute once per call and discover reflective fallbacks only after a compatibility failure. `PacketLifecycleIntegrationTest` injects backend failures, reloads OCM and invokes a genuine native player attack. Packet cancellation fixtures use synthetic events.
 
 - The historical `no-deflect-fire-projectile` module remains rejected: pinned 1.8.9 `EntityLivingBase.attackEntityFrom` accepts excess stronger damage during immunity, including after fire damage. Blanket projectile removal suppresses valid hits and does not reproduce 1.8 behaviour. No fire module or configuration entry is intended.
 - Blocking reductions are signed for positive incoming damage: the legacy default maps 0.25 to 0.625. Zero remains zero. Only exact events attributed to OCM's default 0.0001 projectile or fishing injection avoid the half-point amplification; foreign equal-valued damage follows normal blocking. The exception also requires the current pre-block damage to retain the tiny injection value, so foreign Bukkit or offensive OCM adjustments receive normal blocking.

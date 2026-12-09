@@ -59,6 +59,12 @@ class PacketLifecycle<L>(
     }
 
     @Synchronized
+    fun createListener(
+        feature: String,
+        factory: () -> L,
+    ): L? = if (isReady && feature !in failed) attempt(feature, factory) else null
+
+    @Synchronized
     fun update(
         feature: String,
         listener: L,
@@ -91,18 +97,19 @@ class PacketLifecycle<L>(
         }
     }
 
-    private fun attempt(
+    private fun <T> attempt(
         feature: String,
-        action: () -> Unit,
-    ) {
+        action: () -> T,
+    ): T? =
         try {
             action()
         } catch (failure: Exception) {
             degrade(feature, failure)
+            null
         } catch (failure: LinkageError) {
             degrade(feature, failure)
+            null
         }
-    }
 
     private fun degrade(
         feature: String,

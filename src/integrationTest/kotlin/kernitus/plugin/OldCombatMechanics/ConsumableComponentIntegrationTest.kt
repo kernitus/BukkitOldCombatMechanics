@@ -6,12 +6,19 @@
 
 package kernitus.plugin.OldCombatMechanics
 
+import com.github.retrooper.packetevents.PacketEvents
+import com.github.retrooper.packetevents.protocol.ConnectionState
+import com.github.retrooper.packetevents.protocol.player.ClientVersion
+import com.github.retrooper.packetevents.protocol.player.User
+import com.github.retrooper.packetevents.protocol.player.UserProfile
 import io.kotest.common.ExperimentalKotest
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import kernitus.plugin.OldCombatMechanics.module.ModuleSwordBlocking
 import kernitus.plugin.OldCombatMechanics.paper.PaperSwordBlocking
 import kernitus.plugin.OldCombatMechanics.utilities.Config
+import kernitus.plugin.OldCombatMechanics.utilities.PacketBackend
+import kernitus.plugin.OldCombatMechanics.utilities.PacketSupport
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.getPlayerData
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.setPlayerData
 import kotlinx.coroutines.delay
@@ -20,6 +27,7 @@ import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.block.BlockFace
+import org.bukkit.block.BlockState
 import org.bukkit.entity.Player
 import org.bukkit.event.block.Action
 import org.bukkit.event.entity.PlayerDeathEvent
@@ -113,130 +121,48 @@ class ConsumableComponentIntegrationTest :
             return true
         }
 
-        fun packetEventsClass(name: String): Class<*> = Class.forName(name, true, ocm.javaClass.classLoader)
-
-        fun packetEventsClientVersionClass(): Class<*> =
-            packetEventsClass("kernitus.plugin.OldCombatMechanics.lib.packetevents.api.protocol.player.ClientVersion")
-
-        fun packetEventsUserClass(): Class<*> =
-            packetEventsClass("kernitus.plugin.OldCombatMechanics.lib.packetevents.api.protocol.player.User")
-
-        fun packetEventsUserProfileClass(): Class<*> =
-            packetEventsClass("kernitus.plugin.OldCombatMechanics.lib.packetevents.api.protocol.player.UserProfile")
-
-        fun packetEventsConnectionStateClass(): Class<*> =
-            packetEventsClass("kernitus.plugin.OldCombatMechanics.lib.packetevents.api.protocol.ConnectionState")
-
-        fun packetEventsApi(): Any {
-            val packetEventsClass =
-                packetEventsClass("kernitus.plugin.OldCombatMechanics.lib.packetevents.api.PacketEvents")
-            return packetEventsClass.getMethod("getAPI").invoke(null)
-                ?: error("PacketEvents API not available")
-        }
-
-        fun packetEventsPlayerManager(): Any {
-            val api = packetEventsApi()
-            val method = api.javaClass.getDeclaredMethod("getPlayerManager")
-            method.isAccessible = true
-            return method.invoke(api)
-                ?: error("PacketEvents PlayerManager not available")
-        }
-
-        fun packetEventsProtocolManager(): Any {
-            val api = packetEventsApi()
-            val method = api.javaClass.getDeclaredMethod("getProtocolManager")
-            method.isAccessible = true
-            return method.invoke(api)
-                ?: error("PacketEvents ProtocolManager not available")
-        }
-
-        suspend fun requirePacketEventsUser(player: Player): Any {
-            val playerManager = packetEventsPlayerManager()
-            val getUserMethod = playerManager.javaClass.getDeclaredMethod("getUser", Any::class.java)
-            getUserMethod.isAccessible = true
-            repeat(10) {
-                val user = runSync { getUserMethod.invoke(playerManager, player) }
-                if (user != null) return user
-                delayTicks(1)
-            }
-            val getChannelMethod = playerManager.javaClass.getDeclaredMethod("getChannel", Any::class.java)
-            getChannelMethod.isAccessible = true
-            val channel =
-                runSync { getChannelMethod.invoke(playerManager, player) }
-                    ?: error("PacketEvents channel missing for ${player.name}")
-            val protocolManager = packetEventsProtocolManager()
-            val setChannel = protocolManager.javaClass.getMethod("setChannel", UUID::class.java, Any::class.java)
-            runSync { setChannel.invoke(protocolManager, player.uniqueId, channel) }
-
-            val connectionStateClass = packetEventsConnectionStateClass()
-
-            @Suppress("UNCHECKED_CAST")
-            val connectionStateEnum = connectionStateClass as Class<out Enum<*>>
-            val playState = java.lang.Enum.valueOf(connectionStateEnum, "PLAY")
-
-            val profileClass = packetEventsUserProfileClass()
-            val profile =
-                profileClass
-                    .getConstructor(UUID::class.java, String::class.java)
-                    .newInstance(player.uniqueId, player.name)
-
-            val clientVersionClass = packetEventsClientVersionClass()
-
-            @Suppress("UNCHECKED_CAST")
-            val clientVersionEnum = clientVersionClass as Class<out Enum<*>>
-            val defaultVersion = java.lang.Enum.valueOf(clientVersionEnum, "V_1_21_11")
-
-            val userClass = packetEventsUserClass()
-            val user =
-                userClass
-                    .getConstructor(Any::class.java, connectionStateClass, clientVersionClass, profileClass)
-                    .newInstance(channel, playState, defaultVersion, profile)
-
-            val setUser = protocolManager.javaClass.getMethod("setUser", Any::class.java, userClass)
-            runSync { setUser.invoke(protocolManager, channel, user) }
-            return user
-        }
-
-        fun packetEventsClientVersion(versionName: String): Any {
-            val versionClass = packetEventsClientVersionClass()
-
-            @Suppress("UNCHECKED_CAST")
-            val enumClass = versionClass as Class<out Enum<*>>
-            return java.lang.Enum.valueOf(enumClass, versionName)
-        }
-
-        fun unknownPacketEventsClientVersionName(): String? {
-            val versionClass = packetEventsClientVersionClass()
-
-            @Suppress("UNCHECKED_CAST")
-            val enumClass = versionClass as Class<out Enum<*>>
-            val names = enumClass.enumConstants.map { it.name }
-            return when {
-                names.contains("UNKNOWN") -> "UNKNOWN"
-                names.contains("HIGHER_THAN_SUPPORTED_VERSIONS") -> "HIGHER_THAN_SUPPORTED_VERSIONS"
-                else -> null
-            }
-        }
-
         suspend fun withPacketEventsClientVersion(
             player: Player,
             versionName: String,
             block: suspend () -> Unit,
         ) {
-            val user = requirePacketEventsUser(player)
-            val versionClass = packetEventsClientVersionClass()
-            val getVersion = user.javaClass.getDeclaredMethod("getClientVersion")
-            val setVersion = user.javaClass.getDeclaredMethod("setClientVersion", versionClass)
-            getVersion.isAccessible = true
-            setVersion.isAccessible = true
-            val original = runSync { getVersion.invoke(user) }
-            val target = packetEventsClientVersion(versionName)
-            runSync { setVersion.invoke(user, target) }
+            val api = PacketEvents.getAPI()
+            val target = ClientVersion.valueOf(versionName)
+            val playerId = player.uniqueId
+            val savedChannel = runSync { api.protocolManager.getChannel(playerId) }
+            val savedUser = runSync { api.playerManager.getUser(player) }
+            val savedVersion = savedUser?.clientVersion
+            val user =
+                runSync {
+                    val current =
+                        savedUser ?: run {
+                            val channel =
+                                checkNotNull(api.playerManager.getChannel(player)) {
+                                    "PacketEvents channel missing for ${player.name}"
+                                }
+                            val fixture =
+                                User(channel, ConnectionState.PLAY, target, UserProfile(playerId, player.name))
+                            api.protocolManager.setChannel(playerId, channel)
+                            api.protocolManager.setUser(channel, fixture)
+                            fixture
+                        }
+                    current.clientVersion = target
+                    current
+                }
             try {
                 block()
             } finally {
-                if (original != null) {
-                    runSync { setVersion.invoke(user, original) }
+                runSync {
+                    if (savedUser != null) {
+                        savedUser.clientVersion = savedVersion
+                    } else if (api.protocolManager.getUser(user.channel) === user) {
+                        api.protocolManager.removeUser(user.channel)
+                        if (savedChannel == null) {
+                            api.protocolManager.removeChannelById(playerId)
+                        } else {
+                            api.protocolManager.setChannel(playerId, savedChannel)
+                        }
+                    }
                 }
             }
         }
@@ -448,12 +374,17 @@ class ConsumableComponentIntegrationTest :
 
         lateinit var fake: FakePlayer
         lateinit var player: Player
+        var fixtureFloor = emptyList<BlockState>()
 
         beforeSpec {
             runSync {
                 val world = Bukkit.getWorld("world") ?: error("world missing")
+                val columns = (-3..3).flatMap { x -> (-3..3).map { z -> x to z } }
+                val floorY = columns.maxOf { (x, z) -> world.getHighestBlockYAt(x, z) } + 1
+                fixtureFloor = columns.map { (x, z) -> world.getBlockAt(x, floorY, z).state }
+                fixtureFloor.forEach { it.block.type = Material.STONE }
                 fake = FakePlayer(testPlugin)
-                fake.spawn(Location(world, 0.0, 100.0, 0.0))
+                fake.spawn(Location(world, 0.5, floorY + 1.0, 0.5))
                 player = Bukkit.getPlayer(fake.uuid) ?: error("player missing")
                 player.gameMode = GameMode.SURVIVAL
                 player.isInvulnerable = false
@@ -466,6 +397,7 @@ class ConsumableComponentIntegrationTest :
         afterSpec {
             runSync {
                 fake.removePlayer()
+                fixtureFloor.forEach { it.update(true, false) }
             }
         }
 
@@ -544,7 +476,8 @@ class ConsumableComponentIntegrationTest :
                             player.damage(4.0, attacker)
                             before - player.health
                         }
-                    java.io.File(testPlugin.dataFolder, "sword-native-use.txt").appendText(
+                    testPlugin.dataFolder.mkdirs()
+                    testPlugin.dataFolder.resolve("sword-native-use.txt").appendText(
                         "${Bukkit.getBukkitVersion()} joinControl=$joinDamageControl " +
                             "blocking=$blockingDamage released=$releasedDamage " +
                             "valid=${player.isValid} dead=${player.isDead} health=${player.health}\n",
@@ -1203,13 +1136,6 @@ class ConsumableComponentIntegrationTest :
                 return@test
             }
 
-            val unknownVersion =
-                runCatching { unknownPacketEventsClientVersionName() }.getOrNull()
-                    ?: run {
-                        println("Skipping: PacketEvents unknown client version enum constant unavailable")
-                        return@test
-                    }
-
             runSync {
                 setModeset(player, "old")
                 player.gameMode = GameMode.SURVIVAL
@@ -1217,7 +1143,7 @@ class ConsumableComponentIntegrationTest :
                 player.inventory.setItemInOffHand(ItemStack(Material.AIR))
             }
 
-            withPacketEventsClientVersion(player, unknownVersion) {
+            withPacketEventsClientVersion(player, "UNKNOWN") {
                 rightClickMainHand(player)
                 delayTicks(1)
 
@@ -1228,7 +1154,7 @@ class ConsumableComponentIntegrationTest :
             }
         }
 
-        test("missing PacketEvents client-version resolver fails safe to offhand shield fallback") {
+        test("PacketEvents client-version lookup failure falls back to offhand shield") {
             if (!paperConsumablePathAvailable()) {
                 println("Skipping: Paper consumable component path unavailable")
                 return@test
@@ -1241,23 +1167,18 @@ class ConsumableComponentIntegrationTest :
                 player.inventory.setItemInOffHand(ItemStack(Material.AIR))
             }
 
-            val moduleClass = ModuleSwordBlocking::class.java
-            val packetEventsGetClientVersionField = moduleClass.getDeclaredField("packetEventsGetClientVersion")
-            val minClientVersionField = moduleClass.getDeclaredField("minClientVersion")
-            packetEventsGetClientVersionField.isAccessible = true
-            minClientVersionField.isAccessible = true
-
-            val originalGetClientVersion = runSync { packetEventsGetClientVersionField.get(swordBlocking) }
-            val originalMinClientVersion = runSync { minClientVersionField.get(swordBlocking) }
-
-            try {
-                runSync {
-                    packetEventsGetClientVersionField.set(swordBlocking, null)
-                    if (minClientVersionField.get(swordBlocking) == null) {
-                        minClientVersionField.set(swordBlocking, packetEventsClientVersion("V_1_20_5"))
-                    }
+            val support = ocm.packetSupport
+            support.isReady shouldBe true
+            val backendField = PacketSupport::class.java.getDeclaredField("backend").apply { isAccessible = true }
+            val backend = backendField.get(support) as PacketBackend
+            val failingBackend =
+                object : PacketBackend by backend {
+                    override fun supportsSwordAnimation(player: Player): Boolean =
+                        throw NoSuchMethodError("injected client-version lookup failure")
                 }
 
+            try {
+                runSync { backendField.set(support, failingBackend) }
                 rightClickMainHand(player)
                 delayTicks(1)
 
@@ -1266,10 +1187,7 @@ class ConsumableComponentIntegrationTest :
                     hasConsumableComponent(player.inventory.itemInMainHand) shouldBe false
                 }
             } finally {
-                runSync {
-                    packetEventsGetClientVersionField.set(swordBlocking, originalGetClientVersion)
-                    minClientVersionField.set(swordBlocking, originalMinClientVersion)
-                }
+                runSync { backendField.set(support, backend) }
             }
         }
 

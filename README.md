@@ -112,7 +112,7 @@ Features are grouped in `module`s as listed below, and can be individually confi
 - Version 2.8.0 was the first stable release requiring Paper. Version 2.7.0 is the last release advertising Spigot support.
 - Plugin classes retain Java 8 bytecode. Run the Java version required by your chosen server; modern Paper requires a newer JVM. Building OCM requires JDK 25, independently of the server JVM.
 - Supported public APIs take priority, with optional capabilities detected independently. Legacy adapters remain where public APIs cannot preserve the required behaviour. See the [public API audit](.agents/skills/compatibility-strategy/references/public-api-audit.md).
-- PacketEvents remains bundled for packet-dependent features. If it fails, OCM reports the affected attack-sound suppression, sweep-particle suppression or sword client detection with bounded warnings while unrelated combat features remain available.
+- OCM uses the server’s standalone PacketEvents when it provides the required API and starts successfully. Otherwise OCM starts its bundled copy. The startup log identifies the selected version and explains any fallback. Attack-sound suppression, sweep-particle suppression and sword-blocking client detection use that copy across `/ocm reload`.
 - Real-client sword animation and translated client protocol detection still need manual verification; server-side integration tests do not establish those results.
 - Most plugins work fine with OCM. Targeted compatibility includes PlaceholderAPI (see [wiki](https://github.com/kernitus/BukkitOldCombatMechanics/wiki/PlaceholderAPI)) and MythicMobs no-knockback damage skills with old-player-knockback.
 

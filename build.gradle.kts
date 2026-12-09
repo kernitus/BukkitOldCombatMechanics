@@ -135,6 +135,7 @@ configurations.named("apiSmokeTestCompileClasspath") {
 }
 
 val paperApi = "io.papermc.paper:paper-api:26.3.build.273-stable"
+val packetEventsVersion = "2.14.0"
 
 dependencies {
     implementation("org.bstats:bstats-bukkit:3.2.1")
@@ -153,7 +154,7 @@ dependencies {
     // JSR-305 annotations (javax.annotation.Nullable)
     compileOnly("com.google.code.findbugs:jsr305:3.0.2")
     // PacketEvents
-    implementation("com.github.retrooper:packetevents-spigot:2.14.0")
+    implementation("com.github.retrooper:packetevents-spigot:$packetEventsVersion")
     // XSeries
     implementation("com.github.cryptomorin:XSeries:14.0.0")
 
@@ -182,6 +183,7 @@ dependencies {
     // Java-only API smoke plugin dependencies
     add("apiSmokeTestCompileOnly", sourceSets.main.get().output)
     add("apiSmokeTestCompileOnly", paperApi)
+    add("apiSmokeTestCompileOnly", "com.github.retrooper:packetevents-api:$packetEventsVersion")
 }
 
 // Substitute ${pluginVersion} in plugin.yml with version defined above
@@ -238,14 +240,39 @@ tasks.test {
     useJUnitPlatform()
 }
 
+val packetAdapterPackage = "kernitus.plugin.OldCombatMechanics.packet.adapter"
+val packetEventsDependencies = "com.github.retrooper:packetevents-.*"
+
+// Compile the adapter once. The relocated copy links to bundled PacketEvents while the
+// original class in the final jar links to the standalone plugin through softdepend.
+val relocateBundledPacketEvents =
+    tasks.register<ShadowJar>("relocateBundledPacketEvents") {
+        archiveClassifier.set("bundled-packetevents")
+        destinationDirectory.set(layout.buildDirectory.dir("intermediates/packetevents"))
+        configurations = listOf(project.configurations.runtimeClasspath.get())
+        from(sourceSets.main.get().output) {
+            include("${packetAdapterPackage.replace('.', '/')}/**")
+        }
+        dependencies {
+            include(dependency(packetEventsDependencies))
+        }
+        relocate(packetAdapterPackage, "kernitus.plugin.OldCombatMechanics.packet.bundled")
+        relocate("com.github.retrooper.packetevents", "kernitus.plugin.OldCombatMechanics.lib.packetevents.api")
+        relocate("io.github.retrooper.packetevents", "kernitus.plugin.OldCombatMechanics.lib.packetevents.impl")
+    }
+
 val shadowJarTask =
     tasks.named<ShadowJar>("shadowJar") {
         dependsOn("jar")
         archiveFileName.set("${project.name}.jar")
+        from(relocateBundledPacketEvents.flatMap { it.archiveFile }.map { zipTree(it.asFile) }) {
+            exclude("META-INF/MANIFEST.MF")
+        }
+        dependencies {
+            exclude(dependency(packetEventsDependencies))
+        }
         relocate("org.bstats", "kernitus.plugin.OldCombatMechanics.lib.bstats")
         relocate("com.cryptomorin.xseries", "kernitus.plugin.OldCombatMechanics.lib.xseries")
-        relocate("com.github.retrooper.packetevents", "kernitus.plugin.OldCombatMechanics.lib.packetevents.api")
-        relocate("io.github.retrooper.packetevents", "kernitus.plugin.OldCombatMechanics.lib.packetevents.impl")
     }
 
 // For ingametesting
@@ -280,14 +307,20 @@ val relocateIntegrationTestClasses =
         relocate("io.github.retrooper.packetevents", "kernitus.plugin.OldCombatMechanics.lib.packetevents.impl")
     }
 
+val integrationTestStandalonePacketEventsJar =
+    providers.gradleProperty("integrationTestStandalonePacketEventsJar").map { file(it) }
+
 val integrationTestJarTask =
     tasks.register<Jar>("integrationTestJar") {
         archiveClassifier.set("tests")
         duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 
-        dependsOn(relocateIntegrationTestClasses)
-
-        from(relocateIntegrationTestClasses.flatMap { it.archiveFile }.map { zipTree(it.asFile) })
+        if (integrationTestStandalonePacketEventsJar.isPresent) {
+            from(sourceSets["integrationTest"].output)
+        } else {
+            dependsOn(relocateIntegrationTestClasses)
+            from(relocateIntegrationTestClasses.flatMap { it.archiveFile }.map { zipTree(it.asFile) })
+        }
 
         project.configurations["integrationTestRuntimeClasspath"].forEach { file: File ->
             if (file.name.contains("packetevents", ignoreCase = true)) {
@@ -677,6 +710,7 @@ for (version in integrationTestVersions) {
             pluginJars.from(shadowJarTask.flatMap { it.archiveFile })
             pluginJars.from(integrationTestJarTask.flatMap { it.archiveFile })
             pluginJars.from(configurations["integrationTestServerPlugins"])
+            integrationTestStandalonePacketEventsJar.orNull?.let { pluginJars.from(it) }
 
             doFirst {
                 val damageTypeDatapackDir = runDir.resolve("world/datapacks/ocmtest-bypasses-cooldown")
@@ -795,18 +829,27 @@ val platformObserverJarTask =
     tasks.register<Jar>("platformObserverJar") {
         archiveClassifier.set("platform-observer")
         dependsOn("apiSmokeTestClasses")
-        from(sourceSets["apiSmokeTest"].output) { include("**/PlatformStartupObserver*.class") }
+        from(sourceSets["apiSmokeTest"].output) {
+            include("**/PlatformStartupObserver*.class", "**/ExternalPacketObserver*.class")
+        }
         from("src/apiSmokeTest/platform-plugin.yml") { rename { "plugin.yml" } }
     }
 val platformVersion = providers.gradleProperty("platformTestVersion").getOrElse("1.19.2")
 val platformRunName = providers.gradleProperty("platformTestRunName").getOrElse(platformVersion)
 val platformRunDir = file("run/platform-$platformRunName")
 val platformResult = platformRunDir.resolve("plugins/OldCombatMechanicsPlatformObserver/test-results.txt")
+val platformPacketEventsJar = providers.gradleProperty("platformTestPacketEventsJar").map { file(it) }
+val platformStandalonePackets =
+    providers
+        .gradleProperty(
+            "platformTestExpectedStandalonePacketEvents",
+        ).getOrElse("false")
 val platformProperties =
     tasks.register<WriteProperties>("writePlatformProperties") {
         destinationFile.set(platformRunDir.resolve("server.properties"))
         property("online-mode", false)
-        property("server-port", 25575)
+        property("server-ip", "127.0.0.1")
+        property("server-port", providers.gradleProperty("platformTestServerPort").getOrElse("25575"))
         property("view-distance", 2)
         property("spawn-protection", 0)
     }
@@ -820,6 +863,7 @@ val platformRun =
             "-Dcom.mojang.eula.agree=true",
             "-DIReallyKnowWhatIAmDoingISwear=true",
             "-Docm.platform.expected=${providers.gradleProperty("platformTestExpectedPaper").getOrElse("true")}",
+            "-Docm.platform.standalonePackets=$platformStandalonePackets",
         )
         javaLauncher.set(
             javaToolchains.launcherFor {
@@ -835,6 +879,7 @@ val platformRun =
             },
         )
         pluginJars.from(shadowJarTask.flatMap { it.archiveFile }, platformObserverJarTask.flatMap { it.archiveFile })
+        platformPacketEventsJar.orNull?.let { pluginJars.from(it) }
         doFirst {
             // Refuse old plugin state: callers must choose a fresh fixture directory.
             if (platformRunDir.resolve("plugins/OldCombatMechanics").exists()) {

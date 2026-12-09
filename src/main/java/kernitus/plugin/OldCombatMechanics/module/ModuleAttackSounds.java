@@ -5,47 +5,45 @@
  */
 package kernitus.plugin.OldCombatMechanics.module;
 
-import com.github.retrooper.packetevents.event.PacketListenerAbstract;
-import com.github.retrooper.packetevents.event.PacketSendEvent;
-import com.github.retrooper.packetevents.protocol.packettype.PacketType;
-import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSoundEffect;
 import com.cryptomorin.xseries.XSound;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
 import org.bukkit.Sound;
 import org.bukkit.entity.Player;
 
-import java.util.Collection;
+import java.lang.reflect.Method;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
-import java.lang.reflect.Method;
 
 /**
  * A module to disable the new attack sounds.
  */
 public class ModuleAttackSounds extends OCMModule {
 
-    private final SoundListener soundListener = new SoundListener();
-    private final Set<String> blockedSounds = new HashSet<>();
+    private final Object soundListener;
+    private volatile Set<String> blockedSounds = Collections.emptySet();
 
     public ModuleAttackSounds(OCMMain plugin) {
         super(plugin, "disable-attack-sounds");
-
+        soundListener = plugin.getPacketSupport().soundListener(
+                player -> !blockedSounds.isEmpty() && isEnabled(player),
+                this::blockSound
+        );
         reload();
     }
 
     @Override
     public void reload() {
-        blockedSounds.clear();
-        blockedSounds.addAll(getBlockedSounds());
+        blockedSounds = getBlockedSounds();
 
         plugin.getPacketSupport().update("attack sound suppression", soundListener, isEnabled() && !blockedSounds.isEmpty());
     }
 
-    private Collection<String> getBlockedSounds() {
+    private Set<String> getBlockedSounds() {
         List<String> fromConfig = module().getStringList("blocked-sound-names");
         Set<String> processed = new HashSet<>();
         for (String soundName : fromConfig) {
@@ -77,51 +75,9 @@ public class ModuleAttackSounds extends OCMModule {
         return processed;
     }
 
-    /**
-     * Disables attack sounds.
-     */
-    private class SoundListener extends PacketListenerAbstract {
-        private boolean disabledDueToError;
-
-        @Override
-        public void onPacketSend(PacketSendEvent packetEvent) {
-            if (disabledDueToError || !plugin.getPacketSupport().isActive(this) || packetEvent.isCancelled())
-                return;
-            if (blockedSounds.isEmpty())
-                return;
-
-            final Object playerObject = packetEvent.getPlayer();
-            if (!(playerObject instanceof Player))
-                return;
-
-            final Player player = (Player) playerObject;
-            if (!isEnabled(player))
-                return;
-
-            final Object packetType = packetEvent.getPacketType();
-            if (!PacketType.Play.Server.NAMED_SOUND_EFFECT.equals(packetType)
-                    && !PacketType.Play.Server.SOUND_EFFECT.equals(packetType)) {
-                return;
-            }
-
-            try {
-                WrapperPlayServerSoundEffect wrapper = new WrapperPlayServerSoundEffect(packetEvent);
-                com.github.retrooper.packetevents.protocol.sound.Sound sound = wrapper.getSound();
-                if (sound == null || sound.getSoundId() == null)
-                    return;
-
-                String soundName = sound.getSoundId().toString();
-                if (blockedSounds.contains(soundName)) {
-                    packetEvent.setCancelled(true);
-                    debug("Blocked sound " + soundName, player);
-                }
-            } catch (Exception | ExceptionInInitializerError e) {
-                disabledDueToError = true;
-                Messenger.warn(
-                        e,
-                        "Error detecting sound packets. Please report it along with the following exception " +
-                                "on github.");
-            }
-        }
+    private boolean blockSound(Player player, String soundName) {
+        if (!blockedSounds.contains(soundName)) return false;
+        debug("Blocked sound " + soundName, player);
+        return true;
     }
 }

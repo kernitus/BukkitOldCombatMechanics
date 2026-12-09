@@ -3,3 +3,4 @@ name: OldCombatMechanicsPlatformObserver
 version: 1.0.0
 load: STARTUP
 loadbefore: [OldCombatMechanics]
+softdepend: [packetevents]

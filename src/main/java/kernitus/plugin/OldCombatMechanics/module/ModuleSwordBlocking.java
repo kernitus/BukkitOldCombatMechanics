@@ -54,13 +54,6 @@ public class ModuleSwordBlocking extends OCMModule {
     private boolean playerIsHandRaisedUnavailable;
     private Method craftPlayerGetHandleMethod;
     private final Map<Class<?>, Method> nmsStartUsingItemCache = new HashMap<>();
-    private Object minClientVersion;
-    private Method packetEventsGetAPI;
-    private Method packetEventsGetPlayerManager;
-    private Method packetEventsGetUser;
-    private Method packetEventsGetClientVersion;
-    private Method packetEventsUserGetClientVersion;
-    private Method packetEventsIsOlderThan;
     private Object legacyShieldMarkerKey;
     private Object legacyShieldMarkerByteType;
     private Method itemMetaGetPersistentDataContainer;
@@ -87,7 +80,6 @@ public class ModuleSwordBlocking extends OCMModule {
         lastInteractedBlocks = new WeakHashMap<>();
 
         initialisePaperAdapter();
-        initialisePacketEventsClientVersion();
         initialiseLegacyShieldMarker();
         Bukkit.getPluginManager().registerEvents(new ConsumableLifecycleHandler(), plugin);
     }
@@ -172,33 +164,6 @@ public class ModuleSwordBlocking extends OCMModule {
         }
     }
 
-    private void initialisePacketEventsClientVersion() {
-        if (!plugin.getPacketSupport().isReady()) return;
-        try {
-            final ClassLoader loader = plugin.getClass().getClassLoader();
-            final Class<?> packetEventsClass = Class.forName("kernitus.plugin.OldCombatMechanics.lib.packetevents.api.PacketEvents", true, loader);
-            final Class<?> packetEventsApiClass = Class.forName("kernitus.plugin.OldCombatMechanics.lib.packetevents.api.PacketEventsAPI", true, loader);
-            final Class<?> playerManagerClass = Class.forName("kernitus.plugin.OldCombatMechanics.lib.packetevents.api.manager.player.PlayerManager", true, loader);
-            final Class<?> clientVersionClass = Class.forName("kernitus.plugin.OldCombatMechanics.lib.packetevents.api.protocol.player.ClientVersion", true, loader);
-            final Class<?> userClass = Class.forName("kernitus.plugin.OldCombatMechanics.lib.packetevents.api.protocol.player.User", true, loader);
-            packetEventsGetAPI = packetEventsClass.getMethod("getAPI");
-            packetEventsGetPlayerManager = packetEventsApiClass.getMethod("getPlayerManager");
-            packetEventsGetUser = playerManagerClass.getMethod("getUser", Object.class);
-            packetEventsGetClientVersion = playerManagerClass.getMethod("getClientVersion", Object.class);
-            packetEventsUserGetClientVersion = userClass.getMethod("getClientVersion");
-            packetEventsIsOlderThan = clientVersionClass.getMethod("isOlderThan", clientVersionClass);
-            minClientVersion = Enum.valueOf((Class<? extends Enum>) clientVersionClass, "V_1_20_5");
-        } catch (Throwable ignored) {
-            minClientVersion = null;
-            packetEventsGetAPI = null;
-            packetEventsGetPlayerManager = null;
-            packetEventsGetUser = null;
-            packetEventsGetClientVersion = null;
-            packetEventsUserGetClientVersion = null;
-            packetEventsIsOlderThan = null;
-        }
-    }
-
     private void initialiseLegacyShieldMarker() {
         try {
             final Class<?> namespacedKeyClass = Class.forName("org.bukkit.NamespacedKey");
@@ -233,41 +198,10 @@ public class ModuleSwordBlocking extends OCMModule {
     }
 
     private boolean supportsPaperAnimation(Player player) {
-        if (!plugin.getPacketSupport().isReady()) return false;
         if (!paperSupported || paperAdapter == null) return false;
         if (player == null) return false;
         if (!isPaperAnimationEnabled()) return false;
-        if (minClientVersion == null) return false;
-        try {
-            if (packetEventsGetAPI == null || packetEventsGetPlayerManager == null || packetEventsGetClientVersion == null || packetEventsIsOlderThan == null) {
-                return false;
-            }
-            final Object api = packetEventsGetAPI.invoke(null);
-            if (api == null) return false;
-            final Object playerManager = packetEventsGetPlayerManager.invoke(api);
-            if (playerManager == null) return false;
-            Object clientVersion = packetEventsGetClientVersion.invoke(playerManager, player);
-            if (clientVersion == null && packetEventsGetUser != null && packetEventsUserGetClientVersion != null) {
-                final Object user = packetEventsGetUser.invoke(playerManager, player);
-                if (user != null) {
-                    clientVersion = packetEventsUserGetClientVersion.invoke(user);
-                }
-            }
-            if (clientVersion == null) return true;
-            if (isUnknownClientVersion(clientVersion)) {
-                // During very early login or synthetic test players, PacketEvents may not have a User yet.
-                // Keep animation support in that case to avoid regressing normal modern-client behaviour.
-                if (packetEventsGetUser != null) {
-                    final Object user = packetEventsGetUser.invoke(playerManager, player);
-                    if (user == null) return true;
-                }
-                return false;
-            }
-            final Object older = packetEventsIsOlderThan.invoke(clientVersion, minClientVersion);
-            return !(older instanceof Boolean && (Boolean) older);
-        } catch (Throwable ignored) {
-            return false;
-        }
+        return plugin.getPacketSupport().supportsSwordAnimation(player);
     }
 
     private boolean isPaperDataComponentApiPresent() {
@@ -1007,12 +941,6 @@ public class ModuleSwordBlocking extends OCMModule {
                 inv.setItem(i, item);
             }
         }
-    }
-
-    private boolean isUnknownClientVersion(Object clientVersion) {
-        if (!(clientVersion instanceof Enum)) return false;
-        final String name = ((Enum<?>) clientVersion).name();
-        return "UNKNOWN".equals(name) || "HIGHER_THAN_SUPPORTED_VERSIONS".equals(name);
     }
 
     private class ConsumableLifecycleHandler implements Listener {
