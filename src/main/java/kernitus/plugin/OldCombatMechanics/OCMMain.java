@@ -40,12 +40,14 @@ import org.jetbrains.annotations.NotNull;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
 import java.util.Set;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -94,8 +96,14 @@ public class OCMMain extends JavaPlugin {
         CH.setupConfigIfNotPresent();
 
         // Initialise persistent player storage
-        PlayerStorage.initialise(this);
-        storageInitialised = true;
+        try {
+            PlayerStorage.initialise(this);
+            storageInitialised = true;
+        } catch (UncheckedIOException | IllegalStateException failure) {
+            logger.log(Level.SEVERE, "Could not initialise player storage. OldCombatMechanics will be disabled.", failure);
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
 
         // Initialise ModuleLoader utility
         ModuleLoader.initialise(this);

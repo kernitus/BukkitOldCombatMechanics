@@ -16,8 +16,11 @@ import org.bson.codecs.ValueCodecProvider
 import org.bson.codecs.configuration.CodecRegistries
 import org.bson.io.BasicOutputBuffer
 import java.io.IOException
+import java.io.UncheckedIOException
 import java.nio.ByteBuffer
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -134,9 +137,11 @@ internal class PlayerDataStore(
         val bytes =
             try {
                 Files.readAllBytes(path)
+            } catch (failure: NoSuchFileException) {
+                if (Files.notExists(path, NOFOLLOW_LINKS)) return HashMap()
+                throw UncheckedIOException("Error loading player data from $path", failure)
             } catch (failure: IOException) {
-                if (!Files.notExists(path)) onSaveFailure(failure)
-                return HashMap()
+                throw UncheckedIOException("Error loading player data from $path", failure)
             }
 
         try {

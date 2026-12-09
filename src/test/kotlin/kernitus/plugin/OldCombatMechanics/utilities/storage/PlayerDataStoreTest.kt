@@ -5,12 +5,15 @@
  */
 package kernitus.plugin.OldCombatMechanics.utilities.storage
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import org.bson.BsonBinaryReader
 import org.bson.Document
 import org.bson.codecs.DecoderContext
 import org.bson.codecs.DocumentCodec
+import java.io.IOException
+import java.io.UncheckedIOException
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.Path
@@ -125,6 +128,28 @@ class PlayerDataStoreTest :
                     }
                 }
                 writes.get() shouldBe 2
+            }
+        }
+
+        "fails initialisation when an existing player data path is unreadable or malformed" {
+            withDataFile { path ->
+                val scheduler = SaveScheduler()
+                Files.createDirectory(path)
+                val sentinel = Files.createFile(path.resolve("existing"))
+                shouldThrow<UncheckedIOException> {
+                    PlayerDataStore(path, scheduler::schedule, ::unexpectedFailure)
+                }
+                Files.exists(sentinel) shouldBe true
+                Files.delete(sentinel)
+                Files.delete(path)
+
+                val malformed = byteArrayOf(5, 0, 0, 0)
+                Files.write(path, malformed)
+                shouldThrow<IllegalStateException> {
+                    PlayerDataStore(path, scheduler::schedule, ::unexpectedFailure)
+                }
+                Files.readAllBytes(path).contentEquals(malformed) shouldBe true
+                scheduler.submitted shouldBe 0
             }
         }
     })
