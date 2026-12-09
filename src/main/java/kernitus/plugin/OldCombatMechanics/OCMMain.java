@@ -27,6 +27,7 @@ import org.bstats.bukkit.Metrics;
 import org.bstats.charts.SimpleBarChart;
 import org.bstats.charts.SimplePie;
 import org.bukkit.Bukkit;
+import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.HumanEntity;
 import org.bukkit.event.EventException;
 import org.bukkit.event.player.PlayerJoinEvent;
@@ -109,14 +110,20 @@ public class OCMMain extends JavaPlugin {
         ModuleLoader.initialise(this);
 
         // Initialise Config utility
-        Config.initialise(this);
+        Config.initialise(this, CH);
 
         // Initialise the Messenger utility
         Messenger.initialise(this);
         packetSupport.initialise();
 
-        // Register all the modules
-        registerModules();
+        try {
+            registerModules();
+            Config.reload();
+        } catch (RuntimeException failure) {
+            logger.log(Level.SEVERE, "Could not load configuration or initialise modules. OldCombatMechanics will be disabled.", failure);
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
 
         // Register public API service
         api = new OldCombatMechanicsAPIImpl(this);
@@ -132,8 +139,6 @@ public class OCMMain extends JavaPlugin {
         getCommand("OldCombatMechanics").setExecutor(new OCMCommandHandler(this));
         // Set up command tab completer
         getCommand("OldCombatMechanics").setTabCompleter(new OCMCommandCompleter());
-
-        Config.reload();
 
         // BStats Metrics
         final Metrics metrics = new Metrics(this, 53);
@@ -333,12 +338,19 @@ public class OCMMain extends JavaPlugin {
             hooks.add(new PlaceholderAPIHook());
     }
 
-    public void upgradeConfig() {
-        CH.upgradeConfig();
+    @Override
+    public @NotNull FileConfiguration getConfig() {
+        final FileConfiguration active = Config.getActiveConfig();
+        return active == null ? super.getConfig() : active;
     }
 
-    public boolean doesConfigExist() {
-        return CH.doesConfigExist();
+    @Override
+    public void reloadConfig() {
+        if (Config.getActiveConfig() == null) {
+            super.reloadConfig();
+        } else {
+            Config.reload();
+        }
     }
 
     /**

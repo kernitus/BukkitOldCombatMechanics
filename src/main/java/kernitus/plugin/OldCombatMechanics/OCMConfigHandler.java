@@ -5,13 +5,21 @@
  */
 package kernitus.plugin.OldCombatMechanics;
 
-import kernitus.plugin.OldCombatMechanics.utilities.Config;
 import kernitus.plugin.OldCombatMechanics.utilities.CompatibilityCapabilities;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -20,89 +28,110 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 public class OCMConfigHandler {
-    private final String CONFIG_NAME = "config.yml";
+    private static final String CONFIG_NAME = "config.yml";
     private final OCMMain plugin;
 
     public OCMConfigHandler(OCMMain instance) {
         this.plugin = instance;
     }
 
-    public void upgradeConfig() {
-        // Reject invalid modern assignments before renaming or replacing the user's configuration.
-        final YamlConfiguration candidate = YamlConfiguration.loadConfiguration(getFile(CONFIG_NAME));
+    public YamlConfiguration loadConfig() {
+        final File configFile = getFile(CONFIG_NAME);
+        setupConfigIfNotPresent();
+
+        try {
+            final YamlConfiguration defaults = loadDefaults();
+            final YamlConfiguration candidate = CompatibilityCapabilities.newCommentPreservingYaml();
+            candidate.load(configFile);
+            if (candidate.getInt("config-version") == defaults.getInt("config-version")) {
+                candidate.setDefaults(defaults);
+                return candidate;
+            }
+
+            return upgradeConfig(configFile.toPath(), candidate, defaults);
+        } catch (IOException | InvalidConfigurationException e) {
+            throw new IllegalStateException("Could not load or upgrade " + configFile, e);
+        }
+    }
+
+    private YamlConfiguration upgradeConfig(Path path, YamlConfiguration oldConfig, YamlConfiguration defaults)
+            throws IOException, InvalidConfigurationException {
         final boolean legacyToggles = ModuleLoader.getModules().stream()
-                .anyMatch(module -> candidate.contains(module.getConfigName() + ".enabled"))
-                || candidate.contains("disable-attack-sounds.enabled")
-                || candidate.contains("disable-sword-sweep-particles.enabled");
-        if (!legacyToggles) validateModernAssignments(candidate);
+                .anyMatch(module -> oldConfig.contains(module.getConfigName() + ".enabled"))
+                || oldConfig.contains("disable-attack-sounds.enabled")
+                || oldConfig.contains("disable-sword-sweep-particles.enabled");
+        if (!legacyToggles) validateModernAssignments(oldConfig);
 
-        // Remove old backup file if present
-        final File backup = getFile("config-backup.yml");
-        if (backup.exists()) backup.delete();
-
-        // Only auto-upgrade when Bukkit can parse and save YAML comments without stripping the default config.
-        if (CompatibilityCapabilities.canPreserveYamlComments() ||
-                Config.getConfig().getBoolean("force-below-1-18-1-config-upgrade", false)
-        ) {
-            plugin.getLogger().warning("Config version does not match, upgrading old config");
-
-            final File configFile = getFile(CONFIG_NAME);
-
-            // Back up the old config file
-            if (!configFile.renameTo(backup)) {
-                plugin.getLogger().severe("Could not back up old config file. Aborting config upgrade.");
-                return;
-            }
-
-            // Save the new default config from the JAR to config.yml. This ensures all old keys are gone.
-            plugin.saveResource(CONFIG_NAME, true);
-
-            // Now, load the old values from the backup and the new config from the fresh file
-            final YamlConfiguration oldConfig = CompatibilityCapabilities.loadCommentPreservingYaml(backup);
-            final YamlConfiguration newConfig = CompatibilityCapabilities.loadCommentPreservingYaml(configFile);
-
-            // Copy user's values for keys that still exist
-            for (String key : newConfig.getKeys(true)) {
-                if (key.equals("config-version")) continue;
-                if (newConfig.isConfigurationSection(key)) continue;
-
-                if (oldConfig.contains(key) && !oldConfig.isConfigurationSection(key)) {
-                    newConfig.set(key, oldConfig.get(key));
-                }
-            }
-
-            // Optional sword overrides are deliberately absent from the bundled defaults.
-            for (String key : Arrays.asList("sword-blocking.generalDamageReductionAmount",
-                    "sword-blocking.generalDamageReductionPercentage")) {
-                if (oldConfig.contains(key) && !oldConfig.isConfigurationSection(key)) {
-                    newConfig.set(key, oldConfig.get(key));
-                }
-            }
-
-            migrateModuleLists(oldConfig, newConfig);
-
-            // Save the final, merged config
-            try {
-                newConfig.save(configFile);
-                plugin.getLogger().info("Config has been updated. A backup of your old config is available at config-backup.yml");
-            } catch (IOException e) {
-                plugin.getLogger().severe("Failed to save upgraded config. It has been restored from backup.");
-                e.printStackTrace();
-                backup.renameTo(configFile); // Restore backup
-            }
+        final boolean migrateValues = CompatibilityCapabilities.canPreserveYamlComments()
+                || oldConfig.getBoolean("force-below-1-18-1-config-upgrade", false);
+        final YamlConfiguration upgraded;
+        if (migrateValues) {
+            upgraded = loadDefaults();
+            migrateValues(oldConfig, upgraded);
+            migrateModuleLists(oldConfig, upgraded);
+            upgraded.setDefaults(defaults);
         } else {
-            plugin.getLogger().warning("Config version does not match, backing up old config and creating a new one");
-            // Change name of old config
-            final File configFile = getFile(CONFIG_NAME);
-            configFile.renameTo(backup);
+            upgraded = defaults;
         }
 
-        // Save new version if none is present
-        setupConfigIfNotPresent();
+        final Path backup = getFile("config-backup.yml").toPath();
+        final Path staged = Files.createTempFile(path.getParent(), "config-", ".tmp");
+        try {
+            if (migrateValues) {
+                upgraded.save(staged.toFile());
+            } else {
+                // Keep the original comments when resetting on legacy Bukkit.
+                try (InputStream resource = getDefaultResource()) {
+                    Files.copy(resource, staged, StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+
+            Files.copy(path, backup, StandardCopyOption.REPLACE_EXISTING);
+            try {
+                Files.move(staged, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException ignored) {
+                Files.move(staged, path, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(staged);
+        }
+
+        plugin.getLogger().info("Config has been updated. A backup of your old config is available at config-backup.yml");
+        return upgraded;
+    }
+
+    private InputStream getDefaultResource() {
+        return Objects.requireNonNull(plugin.getResource(CONFIG_NAME), "Missing bundled " + CONFIG_NAME);
+    }
+
+    private YamlConfiguration loadDefaults() throws IOException, InvalidConfigurationException {
+        final YamlConfiguration defaults = CompatibilityCapabilities.newCommentPreservingYaml();
+        try (Reader reader = new InputStreamReader(getDefaultResource(), StandardCharsets.UTF_8)) {
+            defaults.load(reader);
+        }
+        return defaults;
+    }
+
+    private static void migrateValues(YamlConfiguration oldConfig, YamlConfiguration newConfig) {
+        // Keep only current fixed settings and explicitly supported optional settings.
+        for (String key : newConfig.getKeys(true)) {
+            if ("config-version".equals(key) || newConfig.isConfigurationSection(key)) continue;
+            if (oldConfig.contains(key) && !oldConfig.isConfigurationSection(key)) {
+                newConfig.set(key, oldConfig.get(key));
+            }
+        }
+
+        for (String key : Arrays.asList("sword-blocking.generalDamageReductionAmount",
+                "sword-blocking.generalDamageReductionPercentage")) {
+            if (oldConfig.contains(key) && !oldConfig.isConfigurationSection(key)) {
+                newConfig.set(key, oldConfig.get(key));
+            }
+        }
     }
 
     /**

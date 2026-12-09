@@ -9,13 +9,10 @@ import com.cryptomorin.xseries.XAttribute;
 import org.bukkit.Material;
 import org.bukkit.attribute.Attribute;
 import org.bukkit.block.Block;
-import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 
-import java.io.File;
-import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 
@@ -75,18 +72,16 @@ public final class CompatibilityCapabilities {
         return isMaterialAvailable("NETHERITE_BOOTS") && knockbackResistanceAttribute != null;
     }
 
-    public static YamlConfiguration loadCommentPreservingYaml(File file) {
+    public static YamlConfiguration newCommentPreservingYaml() {
         final YamlConfiguration configuration = new YamlConfiguration();
         if (YAML_PARSE_COMMENTS_METHOD != null) {
             try {
                 YAML_PARSE_COMMENTS_METHOD.invoke(configuration.options(), true);
-                configuration.load(file);
-                return configuration;
-            } catch (IllegalAccessException | InvocationTargetException | IOException | InvalidConfigurationException ignored) {
-                // Fall through to Bukkit's standard loader; the caller can still migrate values safely.
+            } catch (IllegalAccessException | InvocationTargetException e) {
+                throw new IllegalStateException("Could not enable parsing YAML comments", e);
             }
         }
-        return YamlConfiguration.loadConfiguration(file);
+        return configuration;
     }
 
     private static Method findMethod(Class<?> clazz, String name) {

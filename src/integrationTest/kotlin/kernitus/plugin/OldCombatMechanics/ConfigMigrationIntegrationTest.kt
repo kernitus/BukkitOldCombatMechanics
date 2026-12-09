@@ -6,16 +6,20 @@
 
 package kernitus.plugin.OldCombatMechanics
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.common.ExperimentalKotest
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
 import kernitus.plugin.OldCombatMechanics.utilities.Config
+import kernitus.plugin.OldCombatMechanics.utilities.damage.WeaponDamages
 import org.bukkit.Bukkit
+import org.bukkit.Material
 import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.plugin.java.JavaPlugin
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.Callable
 
 @OptIn(ExperimentalKotest::class)
@@ -62,7 +66,6 @@ class ConfigMigrationIntegrationTest :
                 } else if (backupFile.exists()) {
                     backupFile.delete()
                 }
-                ocm.reloadConfig()
                 Config.reload()
             }
         }
@@ -243,9 +246,45 @@ class ConfigMigrationIntegrationTest :
                             )
                         }
                         oldConfig.save(configFile)
-                        io.kotest.assertions.throwables
-                            .shouldThrow<IllegalStateException> { Config.reload() }
+                        shouldThrow<IllegalStateException> { Config.reload() }
                     }
+                }
+            }
+        }
+
+        test("failed migration keeps the original file and active configuration until retry") {
+            runSync {
+                withConfigFile {
+                    val configFile = File(ocm.dataFolder, "config.yml")
+                    val backup = File(ocm.dataFolder, "config-backup.yml")
+                    val currentVersion = ocm.config.getInt("config-version")
+                    val config = YamlConfiguration.loadConfiguration(configFile)
+                    config.set("config-version", currentVersion - 1)
+                    config.set("force-below-1-18-1-config-upgrade", true)
+                    config.set("old-tool-damage.damages.DIAMOND_SWORD", 12.5)
+                    config.save(configFile)
+                    val originalFile = configFile.readText()
+                    val oldDamage = WeaponDamages.getDamage(Material.DIAMOND_SWORD)
+                    if (backup.exists()) check(backup.delete())
+                    check(backup.mkdir())
+                    val blocker = File(backup, "prevent-replacement")
+                    blocker.writeText("occupied")
+
+                    try {
+                        val failure = shouldThrow<IllegalStateException> { Config.reload() }
+                        (failure.cause is IOException) shouldBe true
+                        ocm.config.getInt("config-version") shouldBe currentVersion
+                        WeaponDamages.getDamage(Material.DIAMOND_SWORD) shouldBe oldDamage
+                        configFile.readText() shouldBe originalFile
+                    } finally {
+                        check(blocker.delete())
+                        check(backup.delete())
+                    }
+
+                    Config.reload()
+                    backup.readText() shouldBe originalFile
+                    ocm.config.getInt("config-version") shouldBe currentVersion
+                    WeaponDamages.getDamage(Material.DIAMOND_SWORD) shouldBe 12.5
                 }
             }
         }

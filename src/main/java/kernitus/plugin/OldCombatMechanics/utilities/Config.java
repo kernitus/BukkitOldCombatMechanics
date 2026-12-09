@@ -6,6 +6,7 @@
 package kernitus.plugin.OldCombatMechanics.utilities;
 
 import kernitus.plugin.OldCombatMechanics.ModuleLoader;
+import kernitus.plugin.OldCombatMechanics.OCMConfigHandler;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.module.OCMModule;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.EntityDamageByEntityListener;
@@ -14,22 +15,20 @@ import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
-import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 
 import javax.annotation.Nullable;
-import java.io.InputStreamReader;
 import java.util.*;
 import java.util.logging.Level;
 import java.util.stream.Collectors;
 
 public class Config {
 
-    private static final String CONFIG_NAME = "config.yml";
     private static final String DEFAULT_WORLD_KEY = "__default__";
     private static final String MODESET_PERMISSION_PREFIX = "oldcombatmechanics.modeset.";
     private static OCMMain plugin;
-    private static FileConfiguration config;
+    private static OCMConfigHandler configHandler;
+    private static volatile FileConfiguration config;
     private static final Map<String, Set<String>> modesets = new LinkedHashMap<>();
     private static final Map<UUID, Set<String>> worlds = new HashMap<>();
     private static final Set<String> alwaysEnabledModules = new HashSet<>();
@@ -44,38 +43,20 @@ public class Config {
             "entity-damage-listener"
     )));
 
-    public static void initialise(OCMMain plugin) {
+    public static void initialise(OCMMain plugin, OCMConfigHandler configHandler) {
         Config.plugin = plugin;
+        Config.configHandler = configHandler;
+        config = null;
         config = plugin.getConfig();
-        // Make sure to separately call reload()
     }
 
-    /**
-     * @return Whether config was changed or not
-     */
-    private static boolean checkConfigVersion() {
-        final YamlConfiguration defaultConfig = YamlConfiguration.loadConfiguration(
-                new InputStreamReader(Objects.requireNonNull(plugin.getResource(CONFIG_NAME))));
-
-        if (config.getInt("config-version") != defaultConfig.getInt("config-version")) {
-            plugin.upgradeConfig();
-            reload();
-            return true;
-        }
-
-        return false;
+    /** The current config, once the plugin has begun loading its modules. */
+    public static @Nullable FileConfiguration getActiveConfig() {
+        return config;
     }
-
 
     public static void reload() {
-        if (plugin.doesConfigExist()) {
-            plugin.reloadConfig();
-            config = plugin.getConfig();
-        } else
-            plugin.upgradeConfig();
-
-        // checkConfigVersion will call #reload() again anyways
-        if (checkConfigVersion()) return;
+        config = configHandler.loadConfig();
 
         Messenger.reloadConfig(config.getBoolean("debug.enabled"), config.getString("message-prefix"));
 
