@@ -32,7 +32,6 @@ import org.bukkit.potion.PotionEffectType;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.*;
 
 
@@ -54,11 +53,11 @@ public class ModuleGoldenApple extends OCMModule {
     private final Set<String> warnedUnknownEffectTypes = new HashSet<>();
 
     private Clock clock = Clock.systemUTC();
-    private Map<UUID, LastEaten> lastEaten;
+    private final Map<UUID, LastEaten> lastEaten = new WeakHashMap<>();
     private Cooldown cooldown;
     private boolean showItemCooldown;
     private final Map<Player, Map<Material, ItemCooldown>> itemCooldowns = new HashMap<>();
-    private final Map<Player, Map<Material, ItemCooldown>> pendingItemCooldowns = new HashMap<>();
+    private final Map<UUID, List<Consumption>> pendingConsumptions = new HashMap<>();
     private BukkitTask itemCooldownTask;
     private long itemCooldownGeneration;
 
@@ -85,7 +84,7 @@ public class ModuleGoldenApple extends OCMModule {
         // Pre-1.13 enchanted apples share the GOLDEN_APPLE material, so a material cooldown would hit both types
         showItemCooldown = module().getBoolean("cooldown.show-item-cooldown")
                 && Material.getMaterial("ENCHANTED_GOLDEN_APPLE") != null;
-        lastEaten = new WeakHashMap<>();
+        lastEaten.clear();
 
         enchantedGoldenAppleEffects = getPotionEffects("enchanted-golden-apple-effects");
         goldenAppleEffects = getPotionEffects("golden-apple-effects");
@@ -147,125 +146,91 @@ public class ModuleGoldenApple extends OCMModule {
         if (!isEnabled(player))
             return;
 
-        final ItemStack originalItem = e.getItem();
-        final Material consumedMaterial = originalItem.getType();
-
-        if (consumedMaterial != Material.GOLDEN_APPLE &&
-                !isEnchantedGoldenApple(originalItem))
-            return;
+        final ItemStack item = e.getItem();
+        final boolean enchanted = isEnchantedGoldenApple(item);
+        if (!enchanted && item.getType() != Material.GOLDEN_APPLE) return;
 
         final UUID uuid = player.getUniqueId();
-
         final Instant now = clock.instant();
-
-        // Check if the cooldown has expired yet
-        lastEaten.putIfAbsent(uuid, new LastEaten());
-
-        // If on cooldown send appropriate cooldown message
-        if (cooldown.isOnCooldown(originalItem, lastEaten.get(uuid), now)) {
-            final LastEaten le = lastEaten.get(uuid);
-
-            final long baseCooldown;
-            Instant current;
-            final String message;
-
-            if (!isEnchantedGoldenApple(originalItem)) {
-                baseCooldown = cooldown.normal;
-                current = le.lastNormalEaten;
-                message = normalCooldownMessage;
-            } else {
-                baseCooldown = cooldown.enchanted;
-                current = le.lastEnchantedEaten;
-                message = enchantedCooldownMessage;
-            }
-
-            final Optional<Instant> newestEatTime = le.getNewestEatTime();
-            if (cooldown.sharedCooldown && newestEatTime.isPresent())
-                current = newestEatTime.get();
-
-            final long seconds = baseCooldown - (now.getEpochSecond() - current.getEpochSecond());
-
+        final long remaining = remainingCooldown(uuid, enchanted, now);
+        if (remaining > 0) {
+            final String message = enchanted ? enchantedCooldownMessage : normalCooldownMessage;
             if (message != null && !message.isEmpty())
-                Messenger.send(player, message.replaceAll("%seconds%", String.valueOf(seconds)));
-
+                Messenger.send(player, message.replace("%seconds%", String.valueOf(remaining)));
             e.setCancelled(true);
             return;
         }
 
-        lastEaten.get(uuid).setForItem(originalItem, now);
-
-        if (showItemCooldown) {
-            if (cooldown.sharedCooldown) {
-                showItemCooldown(e, Material.GOLDEN_APPLE, cooldown.normal);
-                showItemCooldown(e, Material.ENCHANTED_GOLDEN_APPLE, cooldown.enchanted);
-            } else {
-                showItemCooldown(e, consumedMaterial, cooldown.getCooldownForItem(originalItem));
-            }
-        }
-
-        if (!isSettingEnabled("old-potion-effects"))
-            return;
-
-        // Save player's current potion effects
-        final Collection<PotionEffect> previousPotionEffects = player.getActivePotionEffects();
-
-        final List<PotionEffect> newEffects = isEnchantedGoldenApple(originalItem) ? enchantedGoldenAppleEffects
-                : goldenAppleEffects;
-        final Set<PotionEffectType> defaultEffects = isEnchantedGoldenApple(originalItem) ? nappleEffects
-                : gappleEffects;
-
-        Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            // Remove all potion effects the apple added
-            player.getActivePotionEffects().stream()
-                    .map(PotionEffect::getType)
-                    .filter(defaultEffects::contains)
-                    .forEach(player::removePotionEffect);
-            // Add previous potion effects from before eating the apple
-            player.addPotionEffects(previousPotionEffects);
-            // Add new custom effects from eating the apple
-            applyEffects(player, newEffects);
-        }, 1L);
-    }
-
-    private void showItemCooldown(PlayerItemConsumeEvent event, Material material, long seconds) {
-        if (seconds <= 0) return;
-        pendingItemCooldowns.computeIfAbsent(event.getPlayer(), ignored -> new EnumMap<>(Material.class))
-                .put(material, new ItemCooldown(event, seconds));
+        final Collection<PotionEffect> before =
+                isSettingEnabled("old-potion-effects") ? player.getActivePotionEffects() : null;
+        pendingConsumptions.computeIfAbsent(uuid, ignored -> new ArrayList<>())
+                .add(new Consumption(e, enchanted, now, before));
         if (itemCooldownTask == null)
             itemCooldownTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tickItemCooldowns, 1L, 1L);
     }
 
+    private void applyConsumptionEffects(Player player, Consumption consumption) {
+        if (consumption.previousEffects == null) return;
+        final Set<PotionEffectType> defaults = consumption.enchanted ? nappleEffects : gappleEffects;
+        player.getActivePotionEffects().stream()
+                .map(PotionEffect::getType)
+                .filter(defaults::contains)
+                .forEach(player::removePotionEffect);
+        player.addPotionEffects(consumption.previousEffects);
+        applyEffects(player, consumption.enchanted ? enchantedGoldenAppleEffects : goldenAppleEffects);
+    }
+
+    private boolean applyItemCooldown(Player player, Material material, Instant started, long seconds) {
+        if (seconds <= 0) return true;
+        Map<Material, ItemCooldown> owned = itemCooldowns.computeIfAbsent(player,
+                ignored -> new EnumMap<>(Material.class));
+        ItemCooldown previous = owned.get(material);
+        int current = player.getCooldown(material);
+        if (previous == null ? current != 0 : !previous.matches(player, current)) return true;
+
+        final long generation = itemCooldownGeneration;
+        final ItemCooldown next = new ItemCooldown(started, seconds);
+        final boolean applied = next.write(player, material, next.remainingTicks(clock.instant()));
+        if (generation != itemCooldownGeneration) {
+            if (applied && next.matches(player, player.getCooldown(material))) player.setCooldown(material, 0);
+            return false;
+        }
+        if (applied) owned.put(material, next);
+        else owned.remove(material);
+        return true;
+    }
+
     private void tickItemCooldowns() {
         final long generation = itemCooldownGeneration;
-        // Deferred writes observe cancellation by later listeners, including other HIGHEST listeners.
-        Map<Player, Map<Material, ItemCooldown>> pendingBatch = new HashMap<>(pendingItemCooldowns);
-        for (Map.Entry<Player, Map<Material, ItemCooldown>> entry : pendingBatch.entrySet()) {
-            Player player = entry.getKey();
-            if (!player.isOnline() || !isEnabled(player)) {
-                pendingItemCooldowns.remove(player);
-                continue;
+        // Pending events retain their final cancellation state, including changes by later HIGHEST listeners.
+        for (Map.Entry<UUID, List<Consumption>> entry : new HashMap<>(pendingConsumptions).entrySet()) {
+            UUID uuid = entry.getKey();
+            List<Consumption> batch = entry.getValue();
+            if (!pendingConsumptions.remove(uuid, batch)) continue;
+            Player player = batch.get(0).event.getPlayer();
+            if (!player.isOnline() || !isEnabled(player)) continue;
+
+            batch.removeIf(consumption -> consumption.event.isCancelled());
+            if (batch.isEmpty()) continue;
+            LastEaten eaten = lastEaten.computeIfAbsent(uuid, ignored -> new LastEaten());
+            for (Consumption consumption : batch) {
+                if (consumption.enchanted) eaten.lastEnchantedEaten = consumption.started;
+                else eaten.lastNormalEaten = consumption.started;
             }
-            Map<Material, ItemCooldown> owned = itemCooldowns.computeIfAbsent(player,
-                    ignored -> new EnumMap<>(Material.class));
-            for (Map.Entry<Material, ItemCooldown> pending : new EnumMap<>(entry.getValue()).entrySet()) {
-                ItemCooldown next = pending.getValue();
-                entry.getValue().remove(pending.getKey());
-                if (entry.getValue().isEmpty()) pendingItemCooldowns.remove(player);
-                if (next.event.isCancelled()) continue;
-                Material material = pending.getKey();
-                ItemCooldown previous = owned.get(material);
-                int current = player.getCooldown(material);
-                if (previous == null ? current != 0 : !previous.matches(player, current)) continue;
-                next.event = null;
-                boolean applied = next.write(player, material, next.remainingTicks());
-                if (generation != itemCooldownGeneration) {
-                    if (applied && next.matches(player, player.getCooldown(material))) player.setCooldown(material, 0);
-                    return;
+            for (Consumption consumption : batch) {
+                applyConsumptionEffects(player, consumption);
+                if (generation != itemCooldownGeneration) return;
+                if (showItemCooldown) {
+                    if ((cooldown.sharedCooldown || !consumption.enchanted)
+                            && !applyItemCooldown(player, Material.GOLDEN_APPLE, consumption.started, cooldown.normal))
+                        return;
+                    if ((cooldown.sharedCooldown || consumption.enchanted) && !applyItemCooldown(player,
+                            Material.ENCHANTED_GOLDEN_APPLE, consumption.started, cooldown.enchanted))
+                        return;
                 }
-                if (applied) owned.put(material, next);
-                else owned.remove(material);
             }
         }
+
         Iterator<Map.Entry<Player, Map<Material, ItemCooldown>>> players = itemCooldowns.entrySet().iterator();
         while (players.hasNext()) {
             Map.Entry<Player, Map<Material, ItemCooldown>> entry = players.next();
@@ -280,7 +245,7 @@ public class ModuleGoldenApple extends OCMModule {
                     materials.remove();
                     continue;
                 }
-                int desired = active ? owned.remainingTicks() : 0;
+                int desired = active ? owned.remainingTicks(clock.instant()) : 0;
                 // Avoid resending packets for rounding noise, but never retain an expired restriction.
                 // Very long durations use renewable one-day windows to avoid native integer overflow.
                 if (desired == ItemCooldown.MAX_DISPLAY_TICKS && current > 0) continue;
@@ -305,7 +270,7 @@ public class ModuleGoldenApple extends OCMModule {
 
     private void releaseItemCooldowns(Player player) {
         itemCooldownGeneration++;
-        pendingItemCooldowns.remove(player);
+        pendingConsumptions.remove(player.getUniqueId());
         Map<Material, ItemCooldown> owned = itemCooldowns.remove(player);
         if (owned != null) owned.forEach((material, value) -> {
             if (value.matches(player, player.getCooldown(material))) player.setCooldown(material, 0);
@@ -315,13 +280,13 @@ public class ModuleGoldenApple extends OCMModule {
 
     private void clearItemCooldowns() {
         itemCooldownGeneration++;
-        pendingItemCooldowns.clear();
+        pendingConsumptions.clear();
         for (Player player : new ArrayList<>(itemCooldowns.keySet())) releaseItemCooldowns(player);
         stopItemCooldownTaskIfEmpty();
     }
 
     private void stopItemCooldownTaskIfEmpty() {
-        if (itemCooldowns.isEmpty() && pendingItemCooldowns.isEmpty() && itemCooldownTask != null) {
+        if (itemCooldowns.isEmpty() && pendingConsumptions.isEmpty() && itemCooldownTask != null) {
             itemCooldownTask.cancel();
             itemCooldownTask = null;
         }
@@ -339,19 +304,18 @@ public class ModuleGoldenApple extends OCMModule {
 
     private static final class ItemCooldown {
         private static final int MAX_DISPLAY_TICKS = 24 * 60 * 60 * 20;
-        private PlayerItemConsumeEvent event;
-        private final Instant started = Instant.now();
+        private final Instant started;
         private final long seconds;
         private int writtenTicks;
         private int writtenAge;
 
-        private ItemCooldown(PlayerItemConsumeEvent event, long seconds) {
-            this.event = event;
+        private ItemCooldown(Instant started, long seconds) {
+            this.started = started;
             this.seconds = seconds;
         }
 
-        private int remainingTicks() {
-            Duration elapsed = Duration.between(started, Instant.now());
+        private int remainingTicks(Instant now) {
+            Duration elapsed = Duration.between(started, now);
             double remaining = seconds - elapsed.getSeconds() - elapsed.getNano() / 1_000_000_000.0;
             return (int) Math.max(0, Math.min(MAX_DISPLAY_TICKS, Math.ceil(remaining * 20.0)));
         }
@@ -451,9 +415,7 @@ public class ModuleGoldenApple extends OCMModule {
     @EventHandler
     public void onPlayerQuit(PlayerQuitEvent e) {
         releaseItemCooldowns(e.getPlayer());
-        final UUID uuid = e.getPlayer().getUniqueId();
-        if (lastEaten != null)
-            lastEaten.remove(uuid);
+        lastEaten.remove(e.getPlayer().getUniqueId());
     }
 
     /**
@@ -479,41 +441,47 @@ public class ModuleGoldenApple extends OCMModule {
         if (seconds <= 0) return 0;
 
         final LastEaten eaten = lastEaten.get(uuid);
-        if (eaten == null) return 0;
-        final Instant latest = cooldown.sharedCooldown
-                ? eaten.getNewestEatTime().orElse(null)
-                : enchanted ? eaten.lastEnchantedEaten : eaten.lastNormalEaten;
+        Instant latest = null;
+        if (eaten != null) {
+            latest = cooldown.sharedCooldown
+                    ? newer(eaten.lastNormalEaten, eaten.lastEnchantedEaten)
+                    : enchanted ? eaten.lastEnchantedEaten : eaten.lastNormalEaten;
+        }
+
+        // Two consumptions can be dispatched in the same tick before the pending batch is applied.
+        final List<Consumption> pending = pendingConsumptions.get(uuid);
+        if (pending != null) {
+            for (Consumption consumption : pending) {
+                if ((cooldown.sharedCooldown || consumption.enchanted == enchanted)
+                        && !consumption.event.isCancelled())
+                    latest = newer(latest, consumption.started);
+            }
+        }
         if (latest == null) return 0;
         return Math.max(0, seconds - Math.max(0, Duration.between(latest, now).getSeconds()));
     }
 
-    private static class LastEaten {
+    private static Instant newer(Instant first, Instant second) {
+        return first == null || second != null && first.isBefore(second) ? second : first;
+    }
+
+    private static final class LastEaten {
         private Instant lastNormalEaten;
         private Instant lastEnchantedEaten;
+    }
 
-        private Optional<Instant> getForItem(ItemStack item) {
-            return ENCHANTED_GOLDEN_APPLE.isSimilar(item)
-                    ? Optional.ofNullable(lastEnchantedEaten)
-                    : Optional.ofNullable(lastNormalEaten);
-        }
+    private static final class Consumption {
+        private final PlayerItemConsumeEvent event;
+        private final boolean enchanted;
+        private final Instant started;
+        private final Collection<PotionEffect> previousEffects;
 
-        private Optional<Instant> getNewestEatTime() {
-            if (lastEnchantedEaten == null) {
-                return Optional.ofNullable(lastNormalEaten);
-            }
-            if (lastNormalEaten == null) {
-                return Optional.of(lastEnchantedEaten);
-            }
-            return Optional.of(
-                    lastNormalEaten.compareTo(lastEnchantedEaten) < 0 ? lastEnchantedEaten : lastNormalEaten);
-        }
-
-        private void setForItem(ItemStack item, Instant now) {
-            if (ENCHANTED_GOLDEN_APPLE.isSimilar(item)) {
-                lastEnchantedEaten = now;
-            } else {
-                lastNormalEaten = now;
-            }
+        private Consumption(PlayerItemConsumeEvent event, boolean enchanted, Instant started,
+                            Collection<PotionEffect> previousEffects) {
+            this.event = event;
+            this.enchanted = enchanted;
+            this.started = started;
+            this.previousEffects = previousEffects;
         }
     }
 
@@ -528,15 +496,5 @@ public class ModuleGoldenApple extends OCMModule {
             this.sharedCooldown = sharedCooldown;
         }
 
-        private long getCooldownForItem(ItemStack item) {
-            return ENCHANTED_GOLDEN_APPLE.isSimilar(item) ? enchanted : normal;
-        }
-
-        private boolean isOnCooldown(ItemStack item, LastEaten lastEaten, Instant now) {
-            return (sharedCooldown ? lastEaten.getNewestEatTime() : lastEaten.getForItem(item))
-                    .map(it -> ChronoUnit.SECONDS.between(it, now))
-                    .map(it -> it < getCooldownForItem(item))
-                    .orElse(false);
-        }
     }
 }

@@ -29,6 +29,9 @@ import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.attribute.Attribute
 import org.bukkit.entity.Player
+import org.bukkit.event.EventPriority
+import org.bukkit.event.HandlerList
+import org.bukkit.event.Listener
 import org.bukkit.event.inventory.PrepareItemCraftEvent
 import org.bukkit.event.player.PlayerItemConsumeEvent
 import org.bukkit.inventory.CraftingInventory
@@ -38,6 +41,7 @@ import org.bukkit.plugin.java.JavaPlugin
 import org.bukkit.potion.PotionEffect
 import org.bukkit.potion.PotionEffectType
 import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
 import kotlin.coroutines.resume
@@ -53,6 +57,13 @@ class GoldenAppleIntegrationTest :
         val initialClock = Clock.fixed(Instant.EPOCH, ZoneOffset.UTC)
         val clockField = ModuleGoldenApple::class.java.getDeclaredField("clock").apply { isAccessible = true }
         val serverClock = clockField.get(module) as Clock
+        val appleTaskField =
+            ModuleGoldenApple::class.java.getDeclaredField("itemCooldownTask").apply { isAccessible = true }
+
+        // Drain the scheduled producer on the server thread before observing its effects.
+        fun drainAppleTask() {
+            (checkNotNull(appleTaskField.get(module)) as Runnable).run()
+        }
 
         suspend fun TestScope.withConfig(block: suspend TestScope.() -> Unit) {
             val oldPotionEffects = ocm.config.getBoolean("old-golden-apples.old-potion-effects")
@@ -318,6 +329,44 @@ class GoldenAppleIntegrationTest :
                 }
             }
 
+            test("a later HIGHEST cancellation leaves no logical cooldown or potion effects") {
+                withConfig {
+                    clockField.set(module, initialClock)
+                    ocm.config.set("old-golden-apples.cooldown.normal", 60)
+                    ocm.config.set("old-golden-apples.cooldown.is-shared", false)
+                    ocm.config.set("old-golden-apples.cooldown.show-item-cooldown", false)
+                    ocm.config.set("old-golden-apples.old-potion-effects", true)
+                    module.reload()
+                    val listener = object : Listener {}
+                    Bukkit.getPluginManager().registerEvent(
+                        PlayerItemConsumeEvent::class.java,
+                        listener,
+                        EventPriority.HIGHEST,
+                        { _, event ->
+                            val consume = event as PlayerItemConsumeEvent
+                            if (consume.player == player) consume.isCancelled = true
+                        },
+                        testPlugin,
+                    )
+                    try {
+                        callConsume(ItemStack(Material.GOLDEN_APPLE)).isCancelled shouldBe true
+                        module.getGappleCooldown(player.uniqueId) shouldBe 0
+                        drainAppleTask()
+                        module.getGappleCooldown(player.uniqueId) shouldBe 0
+                        player.getPotionEffectCompat(PotionEffectType.REGENERATION) shouldBe null
+                        player.getPotionEffectCompat(PotionEffectType.ABSORPTION) shouldBe null
+                    } finally {
+                        HandlerList.unregisterAll(listener)
+                    }
+
+                    callConsume(ItemStack(Material.GOLDEN_APPLE)).isCancelled shouldBe false
+                    callConsume(ItemStack(Material.GOLDEN_APPLE)).isCancelled shouldBe true
+                    drainAppleTask()
+                    module.getGappleCooldown(player.uniqueId) shouldBe 60
+                    player.getPotionEffectCompat(PotionEffectType.REGENERATION)?.amplifier shouldBe 1
+                }
+            }
+
             test("a second enchanted apple is blocked even without a previous normal apple") {
                 withConfig {
                     clockField.set(module, initialClock)
@@ -326,6 +375,8 @@ class GoldenAppleIntegrationTest :
                     ocm.config.set("old-golden-apples.cooldown.is-shared", false)
                     module.reload()
                     callConsume(enchantedAppleItem()).isCancelled shouldBe false
+                    callConsume(enchantedAppleItem()).isCancelled shouldBe true
+                    drainAppleTask()
                     callConsume(enchantedAppleItem()).isCancelled shouldBe true
                     module.getGappleCooldown(player.uniqueId) shouldBe 0
                     module.getNappleCooldown(player.uniqueId) shouldBe 90
@@ -342,6 +393,7 @@ class GoldenAppleIntegrationTest :
                     for (item in listOf(enchantedAppleItem(), ItemStack(Material.GOLDEN_APPLE))) {
                         module.reload()
                         callConsume(item).isCancelled shouldBe false
+                        drainAppleTask()
                         module.getGappleCooldown(player.uniqueId) shouldBe 10
                         module.getNappleCooldown(player.uniqueId) shouldBe 30
                     }
@@ -428,8 +480,8 @@ class GoldenAppleIntegrationTest :
                         ocm.config.set("old-golden-apples.cooldown.show-item-cooldown", true)
                         module.reload()
                         callConsume(ItemStack(Material.GOLDEN_APPLE)).isCancelled shouldBe false
-                        waitForEffects()
-                        player.getCooldown(Material.GOLDEN_APPLE) shouldBe 0
+                        drainAppleTask()
+                        player.itemCooldownTicks(Material.GOLDEN_APPLE) shouldBe 0
                     }
                 }
 
@@ -466,15 +518,17 @@ class GoldenAppleIntegrationTest :
                         configureIndicator(shared = true)
                         ocm.config.set("old-golden-apples.cooldown.normal", 1)
                         module.reload()
+                        clockField.set(module, initialClock)
                         callConsume(ItemStack(Material.GOLDEN_APPLE)).isCancelled shouldBe false
-                        waitForEffects(25)
+                        drainAppleTask()
+                        clockField.set(module, Clock.offset(initialClock, Duration.ofSeconds(1)))
+                        drainAppleTask()
                         player.getCooldown(Material.GOLDEN_APPLE) shouldBe 0
-                        val previousEnchanted = player.getCooldown(Material.ENCHANTED_GOLDEN_APPLE)
-                        previousEnchanted.shouldBeLessThanOrEqual(580)
+                        player.getCooldown(Material.ENCHANTED_GOLDEN_APPLE) shouldBe 580
                         callConsume(ItemStack(Material.GOLDEN_APPLE)).isCancelled shouldBe false
-                        waitForEffects()
-                        player.getCooldown(Material.GOLDEN_APPLE).shouldBeGreaterThanOrEqual(15)
-                        player.getCooldown(Material.ENCHANTED_GOLDEN_APPLE).shouldBeGreaterThanOrEqual(590)
+                        drainAppleTask()
+                        player.getCooldown(Material.GOLDEN_APPLE) shouldBe 20
+                        player.getCooldown(Material.ENCHANTED_GOLDEN_APPLE) shouldBe 600
                     }
                 }
 
@@ -569,16 +623,15 @@ class GoldenAppleIntegrationTest :
                         configureIndicator(shared = false)
                         ocm.config.set("old-golden-apples.cooldown.normal", 1)
                         module.reload()
+                        clockField.set(module, initialClock)
                         callConsume(ItemStack(Material.GOLDEN_APPLE))
-                        waitForEffects()
-                        player.getCooldown(Material.GOLDEN_APPLE).shouldBeGreaterThanOrEqual(15)
-                        // Deliberately stall the server: native cooldown ticks cannot advance with wall time.
-                        Thread.sleep(1100)
-                        waitForEffects()
+                        drainAppleTask()
+                        player.getCooldown(Material.GOLDEN_APPLE) shouldBe 20
+                        // Advance wall time while holding the native player tick fixed.
+                        clockField.set(module, Clock.offset(initialClock, Duration.ofSeconds(1)))
+                        drainAppleTask()
                         player.getCooldown(Material.GOLDEN_APPLE) shouldBe 0
-                        val task = ModuleGoldenApple::class.java.getDeclaredField("itemCooldownTask")
-                        task.isAccessible = true
-                        task.get(module) shouldBe null
+                        appleTaskField.get(module) shouldBe null
                     }
                 }
 
