@@ -29,6 +29,7 @@ internal class PlayerDataStore(
     private val writeFile: (Path, ByteArray) -> Unit = { target, bytes -> Files.write(target, bytes) },
 ) : AutoCloseable {
     private val stateLock = Any()
+    private val writeLock = Any()
     private val documentCodec =
         DocumentCodec(
             CodecRegistries.fromRegistries(
@@ -83,27 +84,31 @@ internal class PlayerDataStore(
     }
 
     private fun performScheduledSave(task: SaveTask) {
-        val records =
+        synchronized(writeLock) {
+            val snapshot =
+                synchronized(stateLock) {
+                    if (pending !== task) return
+                    takeSnapshot()
+                }
+            val saved = save(snapshot)
             synchronized(stateLock) {
-                if (pending !== task) return
-                takeDirtyRecords()
+                val changedWhileWriting = dirty
+                dirty = dirty || !saved
+                if (pending === task) pending = null
+                if (changedWhileWriting) scheduleSaveLocked()
             }
-        val saved = save(records)
-        synchronized(stateLock) {
-            val changedWhileWriting = dirty
-            dirty = dirty || !saved
-            if (pending === task) pending = null
-            if (changedWhileWriting) scheduleSaveLocked()
         }
     }
 
     fun flush() {
-        val records =
-            synchronized(stateLock) {
-                cancelPendingSave()
-                takeDirtyRecords()
-            }
-        if (!save(records)) synchronized(stateLock) { dirty = true }
+        synchronized(writeLock) {
+            val snapshot =
+                synchronized(stateLock) {
+                    cancelPendingSave()
+                    takeSnapshot()
+                }
+            if (!save(snapshot)) synchronized(stateLock) { dirty = true }
+        }
     }
 
     override fun close() {
@@ -120,10 +125,9 @@ internal class PlayerDataStore(
         pending = null
     }
 
-    private fun takeDirtyRecords(): Map<UUID, PlayerData>? {
+    private fun takeSnapshot(): Map<UUID, PlayerData>? {
         if (!dirty) return null
-        dirty = false
-        return players
+        return HashMap(players).also { dirty = false }
     }
 
     private fun load(): MutableMap<UUID, PlayerData> {

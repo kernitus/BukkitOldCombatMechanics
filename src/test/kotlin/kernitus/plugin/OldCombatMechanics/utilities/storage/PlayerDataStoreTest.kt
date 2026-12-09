@@ -16,6 +16,10 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.ArrayDeque
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicInteger
 
 class PlayerDataStoreTest :
     StringSpec({
@@ -42,6 +46,87 @@ class PlayerDataStoreTest :
                 writes shouldBe 1
             }
         }
+
+        "writes changes made during a scheduled save in a second snapshot" {
+            withDataFile { path ->
+                val scheduler = SaveScheduler()
+                val staged = CountDownLatch(1)
+                val release = CountDownLatch(1)
+                val writes = AtomicInteger()
+                val writer = Executors.newSingleThreadExecutor()
+                val anotherPlayer = UUID.randomUUID()
+                PlayerDataStore(path, scheduler::schedule, ::unexpectedFailure, { target, bytes ->
+                    if (writes.incrementAndGet() == 1) {
+                        staged.countDown()
+                        release.awaitSignal()
+                    }
+                    Files.write(target, bytes)
+                }).use { store ->
+                    try {
+                        store.setPlayerData(player, playerData(world, "old"))
+                        store.scheduleSave()
+                        val firstWrite = writer.submit(scheduler.next())
+                        staged.awaitSignal()
+
+                        store.setPlayerData(player, playerData(world, "new"))
+                        store.setPlayerData(anotherPlayer, playerData(world, "old"))
+                        scheduler.submitted shouldBe 1
+
+                        release.countDown()
+                        firstWrite.get(10, SECONDS)
+                        readModeset(path, player, world) shouldBe "old"
+                        readModeset(path, anotherPlayer, world) shouldBe null
+                        scheduler.submitted shouldBe 2
+                        scheduler.next()()
+                        readModeset(path, player, world) shouldBe "new"
+                        readModeset(path, anotherPlayer, world) shouldBe "old"
+                    } finally {
+                        release.countDown()
+                        writer.shutdownNow()
+                    }
+                }
+                writes.get() shouldBe 2
+            }
+        }
+
+        "finishes the active write before the final shutdown flush" {
+            withDataFile { path ->
+                val cancelled = CountDownLatch(1)
+                val scheduler = SaveScheduler(cancelled::countDown)
+                val staged = CountDownLatch(1)
+                val release = CountDownLatch(1)
+                val writes = AtomicInteger()
+                val workers = Executors.newFixedThreadPool(2)
+                PlayerDataStore(path, scheduler::schedule, ::unexpectedFailure, { target, bytes ->
+                    if (writes.incrementAndGet() == 1) {
+                        staged.countDown()
+                        release.awaitSignal()
+                    }
+                    Files.write(target, bytes)
+                }).use { store ->
+                    try {
+                        store.setPlayerData(player, playerData(world, "old"))
+                        store.scheduleSave()
+                        val firstWrite = workers.submit(scheduler.next())
+                        staged.awaitSignal()
+
+                        store.setPlayerData(player, playerData(world, "new"))
+                        val shutdown = workers.submit(store::close)
+                        cancelled.awaitSignal()
+
+                        release.countDown()
+                        shutdown.get(10, SECONDS)
+                        firstWrite.get(10, SECONDS)
+                        readModeset(path, player, world) shouldBe "new"
+                        scheduler.submitted shouldBe 1
+                    } finally {
+                        release.countDown()
+                        workers.shutdownNow()
+                    }
+                }
+                writes.get() shouldBe 2
+            }
+        }
     })
 
 private fun withDataFile(test: (Path) -> Unit) {
@@ -52,6 +137,11 @@ private fun withDataFile(test: (Path) -> Unit) {
         check(directory.toFile().deleteRecursively()) { "Could not delete test directory $directory" }
     }
 }
+
+private fun playerData(
+    world: UUID,
+    modeset: String,
+) = PlayerData().also { it.setModesetForWorld(world, modeset) }
 
 private fun readModeset(
     path: Path,
@@ -66,6 +156,10 @@ private fun readModeset(
 
 private fun unexpectedFailure(failure: Exception): Nothing =
     throw AssertionError("Unexpected player data write failure", failure)
+
+private fun CountDownLatch.awaitSignal() {
+    check(await(10, SECONDS)) { "Test operation did not reach the barrier" }
+}
 
 private class SaveScheduler(
     private val onCancelled: () -> Unit = {},
