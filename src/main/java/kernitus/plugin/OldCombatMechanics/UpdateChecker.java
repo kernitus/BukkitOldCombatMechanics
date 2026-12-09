@@ -25,8 +25,9 @@ public class UpdateChecker {
     public UpdateChecker(OCMMain plugin) {
         updater = new SpigetUpdateChecker();
         this.plugin = plugin;
-        // We don't really want to auto update if the config is not going to be upgraded automatically
-        autoDownload = Config.moduleSettingEnabled("update-checker", "auto-update") &&
+        // An empty server update path disables staging. Upgrades must also preserve the plugin config.
+        autoDownload = !plugin.getServer().getUpdateFolder().isEmpty()
+                && Config.moduleSettingEnabled("update-checker", "auto-update") &&
                 (CompatibilityCapabilities.canPreserveYamlComments() ||
                         Config.getConfig().getBoolean("force-below-1-18-1-config-upgrade", false)
                 );
@@ -52,13 +53,10 @@ public class UpdateChecker {
                 messages.add(ChatColor.BLUE + "Click here to download it: " + ChatColor.GRAY + updater.getUpdateURL());
             } else {
                 messages.add(ChatColor.BLUE + "Downloading update: " + ChatColor.GRAY + updater.getUpdateURL());
-                try {
-                    if (updater.downloadLatestVersion(plugin.getServer().getUpdateFolderFile(), plugin.getFile().getName()))
-                        messages.add(ChatColor.GREEN + "Update downloaded. Restart or reload server to enable new version.");
-                    else throw new RuntimeException();
-                } catch (Exception e) {
+                if (updater.downloadLatestVersion(plugin.getServer().getUpdateFolderFile(), plugin.getFile().getName())) {
+                    messages.add(ChatColor.GREEN + "Update downloaded. Restart or reload server to enable new version.");
+                } else {
                     messages.add(ChatColor.RED + "Error occurred while downloading update! Check console for more details");
-                    e.printStackTrace();
                 }
             }
         }

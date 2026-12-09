@@ -157,6 +157,7 @@ object KotestRunner {
                         .withProjectConfig(KotestProjectConfig)
                         .withClasses(
                             ConfigMigrationIntegrationTest::class,
+                            UpdateCheckerIntegrationTest::class,
                             ModesetRulesIntegrationTest::class,
                             PlayerModuleOverrideApiIntegrationTest::class,
                             DisableOffhandIntegrationTest::class,
