@@ -29,6 +29,7 @@ import org.bukkit.inventory.ShapedRecipe;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -52,6 +53,7 @@ public class ModuleGoldenApple extends OCMModule {
     private ShapedRecipe enchantedAppleRecipe;
     private final Set<String> warnedUnknownEffectTypes = new HashSet<>();
 
+    private Clock clock = Clock.systemUTC();
     private Map<UUID, LastEaten> lastEaten;
     private Cooldown cooldown;
     private boolean showItemCooldown;
@@ -154,11 +156,13 @@ public class ModuleGoldenApple extends OCMModule {
 
         final UUID uuid = player.getUniqueId();
 
+        final Instant now = clock.instant();
+
         // Check if the cooldown has expired yet
         lastEaten.putIfAbsent(uuid, new LastEaten());
 
         // If on cooldown send appropriate cooldown message
-        if (cooldown.isOnCooldown(originalItem, lastEaten.get(uuid))) {
+        if (cooldown.isOnCooldown(originalItem, lastEaten.get(uuid), now)) {
             final LastEaten le = lastEaten.get(uuid);
 
             final long baseCooldown;
@@ -179,7 +183,7 @@ public class ModuleGoldenApple extends OCMModule {
             if (cooldown.sharedCooldown && newestEatTime.isPresent())
                 current = newestEatTime.get();
 
-            final long seconds = baseCooldown - (Instant.now().getEpochSecond() - current.getEpochSecond());
+            final long seconds = baseCooldown - (now.getEpochSecond() - current.getEpochSecond());
 
             if (message != null && !message.isEmpty())
                 Messenger.send(player, message.replaceAll("%seconds%", String.valueOf(seconds)));
@@ -188,7 +192,7 @@ public class ModuleGoldenApple extends OCMModule {
             return;
         }
 
-        lastEaten.get(uuid).setForItem(originalItem);
+        lastEaten.get(uuid).setForItem(originalItem, now);
 
         if (showItemCooldown) {
             if (cooldown.sharedCooldown) {
@@ -460,30 +464,27 @@ public class ModuleGoldenApple extends OCMModule {
      *         or it has expired.
      */
     public long getGappleCooldown(UUID playerUUID) {
-        final LastEaten lastEatenInfo = lastEaten.get(playerUUID);
-        if (lastEatenInfo != null && lastEatenInfo.lastNormalEaten != null) {
-            long timeElapsedSinceEaten = Duration.between(lastEatenInfo.lastNormalEaten, Instant.now()).getSeconds();
-            long cooldownRemaining = cooldown.normal - timeElapsedSinceEaten;
-            return Math.max(cooldownRemaining, 0); // Return 0 if the cooldown has expired
-        }
-        return 0;
+        return remainingCooldown(playerUUID, false, clock.instant());
     }
 
     /**
-     * Get player's current enchanted golden apple cooldown
-     *
-     * @param playerUUID The UUID of the player to check the cooldown for.
-     * @return The remaining cooldown time in seconds, or 0 if there is no cooldown,
-     *         or it has expired.
+     * Get the remaining cooldown for an enchanted golden apple in seconds.
      */
     public long getNappleCooldown(UUID playerUUID) {
-        final LastEaten lastEatenInfo = lastEaten.get(playerUUID);
-        if (lastEatenInfo != null && lastEatenInfo.lastEnchantedEaten != null) {
-            long timeElapsedSinceEaten = Duration.between(lastEatenInfo.lastEnchantedEaten, Instant.now()).getSeconds();
-            long cooldownRemaining = cooldown.enchanted - timeElapsedSinceEaten;
-            return Math.max(cooldownRemaining, 0); // Return 0 if the cooldown has expired
-        }
-        return 0;
+        return remainingCooldown(playerUUID, true, clock.instant());
+    }
+
+    private long remainingCooldown(UUID uuid, boolean enchanted, Instant now) {
+        final long seconds = enchanted ? cooldown.enchanted : cooldown.normal;
+        if (seconds <= 0) return 0;
+
+        final LastEaten eaten = lastEaten.get(uuid);
+        if (eaten == null) return 0;
+        final Instant latest = cooldown.sharedCooldown
+                ? eaten.getNewestEatTime().orElse(null)
+                : enchanted ? eaten.lastEnchantedEaten : eaten.lastNormalEaten;
+        if (latest == null) return 0;
+        return Math.max(0, seconds - Math.max(0, Duration.between(latest, now).getSeconds()));
     }
 
     private static class LastEaten {
@@ -507,11 +508,11 @@ public class ModuleGoldenApple extends OCMModule {
                     lastNormalEaten.compareTo(lastEnchantedEaten) < 0 ? lastEnchantedEaten : lastNormalEaten);
         }
 
-        private void setForItem(ItemStack item) {
+        private void setForItem(ItemStack item, Instant now) {
             if (ENCHANTED_GOLDEN_APPLE.isSimilar(item)) {
-                lastEnchantedEaten = Instant.now();
+                lastEnchantedEaten = now;
             } else {
-                lastNormalEaten = Instant.now();
+                lastNormalEaten = now;
             }
         }
     }
@@ -531,9 +532,9 @@ public class ModuleGoldenApple extends OCMModule {
             return ENCHANTED_GOLDEN_APPLE.isSimilar(item) ? enchanted : normal;
         }
 
-        private boolean isOnCooldown(ItemStack item, LastEaten lastEaten) {
+        private boolean isOnCooldown(ItemStack item, LastEaten lastEaten, Instant now) {
             return (sharedCooldown ? lastEaten.getNewestEatTime() : lastEaten.getForItem(item))
-                    .map(it -> ChronoUnit.SECONDS.between(it, Instant.now()))
+                    .map(it -> ChronoUnit.SECONDS.between(it, now))
                     .map(it -> it < getCooldownForItem(item))
                     .orElse(false);
         }

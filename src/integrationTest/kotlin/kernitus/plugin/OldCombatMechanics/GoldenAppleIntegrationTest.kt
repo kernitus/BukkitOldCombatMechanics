@@ -37,6 +37,9 @@ import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.java.JavaPlugin
 import org.bukkit.potion.PotionEffect
 import org.bukkit.potion.PotionEffectType
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
 import kotlin.coroutines.resume
 
 @OptIn(ExperimentalKotest::class)
@@ -47,6 +50,9 @@ class GoldenAppleIntegrationTest :
         val module = ModuleGoldenApple.getInstance()
         lateinit var player: Player
         lateinit var fakePlayer: FakePlayer
+        val initialClock = Clock.fixed(Instant.EPOCH, ZoneOffset.UTC)
+        val clockField = ModuleGoldenApple::class.java.getDeclaredField("clock").apply { isAccessible = true }
+        val serverClock = clockField.get(module) as Clock
 
         suspend fun TestScope.withConfig(block: suspend TestScope.() -> Unit) {
             val oldPotionEffects = ocm.config.getBoolean("old-golden-apples.old-potion-effects")
@@ -60,6 +66,7 @@ class GoldenAppleIntegrationTest :
             try {
                 block()
             } finally {
+                clockField.set(module, serverClock)
                 ocm.config.set("old-golden-apples.old-potion-effects", oldPotionEffects)
                 ocm.config.set("old-golden-apples.cooldown.normal", normalCooldown)
                 ocm.config.set("old-golden-apples.cooldown.enchanted", enchantedCooldown)
@@ -308,6 +315,21 @@ class GoldenAppleIntegrationTest :
 
                     val second = callConsume(player.inventory.itemInMainHand)
                     second.isCancelled shouldBe true
+                }
+            }
+
+            test("both cooldown getters use the accepted timestamp in shared mode") {
+                withConfig {
+                    clockField.set(module, initialClock)
+                    ocm.config.set("old-golden-apples.cooldown.normal", 10)
+                    ocm.config.set("old-golden-apples.cooldown.enchanted", 30)
+                    ocm.config.set("old-golden-apples.cooldown.is-shared", true)
+                    for (item in listOf(enchantedAppleItem(), ItemStack(Material.GOLDEN_APPLE))) {
+                        module.reload()
+                        callConsume(item).isCancelled shouldBe false
+                        module.getGappleCooldown(player.uniqueId) shouldBe 10
+                        module.getNappleCooldown(player.uniqueId) shouldBe 30
+                    }
                 }
             }
 
