@@ -23,7 +23,7 @@ Use this skill when a change must behave across legacy and modern Bukkit/Paper v
 
 ## Required stance
 
-- Require Paper or compatible forks; plain Spigot and CraftBukkit are rejected at startup. No Folia support is claimed.
+- Require Paper or compatible forks; plain Spigot and CraftBukkit are rejected at startup. Use the owning region for Folia entity and block operations. Keep Bukkit scheduling on ordinary Paper.
 - Prefer direct supported APIs when present. A successful public path must never initialise an internal fallback; detect capabilities independently.
 - Use reflection only as a fallback or compatibility bridge, especially off hot paths.
 - Prefer feature detection by class, method, field, component, or capability over hard-coded version numbers.

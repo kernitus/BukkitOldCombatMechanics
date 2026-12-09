@@ -6,6 +6,7 @@
 package kernitus.plugin.OldCombatMechanics
 
 import org.bukkit.Bukkit
+import org.bukkit.Chunk
 import org.bukkit.Material
 import org.bukkit.entity.Player
 import org.bukkit.entity.Projectile
@@ -19,6 +20,18 @@ import org.bukkit.util.Vector
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
+
+/** Fake connections can launch entities without keeping their chunk ticking. */
+internal fun keepProjectileChunkTicking(chunk: Chunk): AutoCloseable {
+    chunk.load()
+    return try {
+        val wasForced = chunk.isForceLoaded
+        chunk.isForceLoaded = true
+        AutoCloseable { chunk.isForceLoaded = wasForced }
+    } catch (_: NoSuchMethodError) {
+        AutoCloseable { }
+    }
+}
 
 private val capturedProjectiles = mutableListOf<Projectile>()
 

@@ -15,9 +15,9 @@ import org.bukkit.entity.Player
  * They are cleared when the player quits, when OldCombatMechanics is disabled, or
  * when a plugin explicitly clears them through this API.
  *
- * API methods must be called from the Bukkit main server thread. The current
- * contract does not guarantee async-safe access to Bukkit [Player] state,
- * module state-change notifications, or future implementation details.
+ * Call player operations on the Bukkit main thread on Paper or on the thread
+ * that owns the player on Folia. Use the player's entity scheduler on Folia
+ * when calling from another thread.
  *
  * Overrides are shared runtime state. If multiple plugins set an override for
  * the same player and module, the last write wins. Any plugin that clears that

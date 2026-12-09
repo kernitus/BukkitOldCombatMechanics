@@ -12,6 +12,8 @@ import com.cryptomorin.xseries.XPotion;
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import kernitus.plugin.OldCombatMechanics.utilities.potions.PotionEffects;
 import kernitus.plugin.OldCombatMechanics.utilities.potions.WeaknessCompensation;
 import org.bukkit.Material;
@@ -72,7 +74,7 @@ public class OCMEntityDamageByEntityEvent extends Event implements Cancellable {
 
   private boolean was1_8Crit = false;
   private boolean wasSprinting = false;
-  private static final Set<String> warnedUnknownWeaponEnchants = new HashSet<>();
+  private static final Set<String> warnedUnknownWeaponEnchants = ConcurrentHashMap.newKeySet();
   private static final Set<Enchantment> VANILLA_ENCHANTMENTS = initVanillaEnchantments();
 
   // Here we reverse-engineer all the various damages caused by removing them one at a time,
@@ -108,7 +110,8 @@ public class OCMEntityDamageByEntityEvent extends Event implements Cancellable {
     this.damager = damager;
     this.damagee = damagee;
     this.cause = cause;
-    this.primaryMeleeAttack = primaryMeleeAttack;
+    final boolean ownsDamager = RegionTasks.owns(damager);
+    this.primaryMeleeAttack = primaryMeleeAttack && ownsDamager;
 
     // We ignore attacks like arrows etc. because we do not need to change the attack side of those
     // Other modules such as old armour strength work independently of this event
@@ -165,14 +168,14 @@ public class OCMEntityDamageByEntityEvent extends Event implements Cancellable {
 
     final LivingEntity livingDamager = (LivingEntity) damager;
 
-    weapon = livingDamager.getEquipment().getItemInMainHand();
+    weapon = ownsDamager ? livingDamager.getEquipment().getItemInMainHand() : null;
     // Yay paper. Why do you need to return null here?
     if (weapon == null) weapon = new ItemStack(Material.AIR);
     // Technically the weapon could be in the offhand, i.e. a bow.
     // However, we are only concerned with melee weapons here, which will always be in the main
     // hand.
 
-    if (!primaryMeleeAttack) {
+    if (!this.primaryMeleeAttack) {
       // Attribution alone does not make command or custom-type damage a melee attack.
       // Preserve its native amount without applying the attributed entity's combat state.
       // Native sweep formulae differ between servers. Retain their offensive amount and let

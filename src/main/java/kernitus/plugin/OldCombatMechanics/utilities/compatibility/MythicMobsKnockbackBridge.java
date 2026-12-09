@@ -9,13 +9,14 @@ import java.lang.reflect.Array;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Entity;
 import org.bukkit.event.Event;
@@ -41,19 +42,19 @@ public final class MythicMobsKnockbackBridge {
 
   private final OCMMain plugin;
   private final Listener listener = new Listener() {};
-  private final Map<UUID, NoKnockbackMarker> markers = new HashMap<>();
+  private final Map<UUID, NoKnockbackMarker> markers = new ConcurrentHashMap<>();
 
   private Method getDamageMetadata;
   private Method getTarget;
-  private Method getPreventsKnockback;
-  private Method getTags;
-  private Method getData;
+  private volatile Method getPreventsKnockback;
+  private volatile Method getTags;
+  private volatile Method getData;
   private Method getCaster;
   private Method getSource;
   private BukkitTask cleanupTask;
   private long tickCounter;
   private boolean registered;
-  private boolean disabled;
+  private volatile boolean disabled;
   private boolean warnedDisabled;
   private boolean warnedMissingAccessors;
 
@@ -84,7 +85,7 @@ public final class MythicMobsKnockbackBridge {
       return false;
     }
 
-    markers.remove(targetId);
+    if (!markers.remove(targetId, marker)) return false;
     stopCleanupTaskIfIdle();
     return true;
   }
@@ -194,9 +195,9 @@ public final class MythicMobsKnockbackBridge {
     final Entity source = toBukkitEntity(invoke(getSource, event));
     if (source == null) {
       final Entity caster = toBukkitEntity(invoke(getCaster, event));
-      markNoKnockback(target.getUniqueId(), caster == null ? null : caster.getUniqueId());
+      markNoKnockback(target, caster == null ? null : caster.getUniqueId());
     } else {
-      markNoKnockback(target.getUniqueId(), source.getUniqueId());
+      markNoKnockback(target, source.getUniqueId());
     }
   }
 
@@ -204,11 +205,10 @@ public final class MythicMobsKnockbackBridge {
     if (disabled) return false;
     if (metadata == null) return false;
 
-    if (getPreventsKnockback == null
-        || !getPreventsKnockback.getDeclaringClass().isInstance(metadata)) {
-      getPreventsKnockback = publicNoArgMethod(metadata.getClass(), "getPreventsKnockback");
-    }
-    if (Boolean.TRUE.equals(invoke(getPreventsKnockback, metadata))) return true;
+    final Method preventKnockback =
+        metadataMethod(getPreventsKnockback, metadata, "getPreventsKnockback");
+    getPreventsKnockback = preventKnockback;
+    if (Boolean.TRUE.equals(invoke(preventKnockback, metadata))) return true;
 
     for (String key : knockbackKeys()) {
       if (Boolean.TRUE.equals(invokeSingleArg(metadata, "getBoolean", key))) return true;
@@ -218,15 +218,19 @@ public final class MythicMobsKnockbackBridge {
           invokeTwoArgs(metadata, "getOrDefault", key, Boolean.FALSE), 0)) return true;
     }
 
-    if (getTags == null || !getTags.getDeclaringClass().isInstance(metadata)) {
-      getTags = publicNoArgMethod(metadata.getClass(), "getTags");
-    }
-    if (hasNoImpactTag(invoke(getTags, metadata))) return true;
+    final Method tags = metadataMethod(getTags, metadata, "getTags");
+    getTags = tags;
+    if (hasNoImpactTag(invoke(tags, metadata))) return true;
 
-    if (getData == null || !getData.getDeclaringClass().isInstance(metadata)) {
-      getData = publicNoArgMethod(metadata.getClass(), "getData");
-    }
-    return metadataValuePreventsKnockback(invoke(getData, metadata), 0);
+    final Method data = metadataMethod(getData, metadata, "getData");
+    getData = data;
+    return metadataValuePreventsKnockback(invoke(data, metadata), 0);
+  }
+
+  private Method metadataMethod(Method cached, Object metadata, String name) {
+    return cached != null && cached.getDeclaringClass().isInstance(metadata)
+        ? cached
+        : publicNoArgMethod(metadata.getClass(), name);
   }
 
   private String[] knockbackKeys() {
@@ -303,9 +307,16 @@ public final class MythicMobsKnockbackBridge {
     return null;
   }
 
-  private void markNoKnockback(UUID targetId, UUID sourceId) {
-    markers.put(targetId, new NoKnockbackMarker(sourceId, tickCounter + 2));
-    ensureCleanupTaskRunning();
+  private void markNoKnockback(Entity target, UUID sourceId) {
+    final UUID targetId = target.getUniqueId();
+    final NoKnockbackMarker marker = new NoKnockbackMarker(sourceId, tickCounter + 2);
+    markers.put(targetId, marker);
+    if (RegionTasks.isFolia()) {
+      final Runnable expire = () -> markers.remove(targetId, marker);
+      RegionTasks.later(plugin, target, expire, expire, 2L);
+    } else {
+      ensureCleanupTaskRunning();
+    }
   }
 
   private void ensureCleanupTaskRunning() {
@@ -412,7 +423,7 @@ public final class MythicMobsKnockbackBridge {
     return null;
   }
 
-  private void disableBridge(String message, Throwable ex) {
+  private synchronized void disableBridge(String message, Throwable ex) {
     disabled = true;
     if (registered) HandlerList.unregisterAll(listener);
     registered = false;
@@ -443,7 +454,7 @@ public final class MythicMobsKnockbackBridge {
     return Void.class;
   }
 
-  private void warnMissingAccessors(String message) {
+  private synchronized void warnMissingAccessors(String message) {
     if (warnedMissingAccessors) return;
     warnedMissingAccessors = true;
     plugin.getLogger().log(Level.WARNING, message);

@@ -7,6 +7,7 @@ package kernitus.plugin.OldCombatMechanics.module
 
 import kernitus.plugin.OldCombatMechanics.OCMMain
 import kernitus.plugin.OldCombatMechanics.utilities.ConfigUtils
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks
 import kernitus.plugin.OldCombatMechanics.utilities.projectile.ProjectileInsertion
 import org.bukkit.Material
 import org.bukkit.entity.Player
@@ -26,14 +27,24 @@ class ModuleOldPotionThrowing(
     plugin: OCMMain,
 ) : OCMModule(plugin, "old-potion-throwing") {
     private var random = Random()
-    private var speed = 0.5
-    private var pitchOffset = -20.0
-    private var yawOffset = 0.0
-    private var sidewaysOffset = 0.16
-    private var verticalOffset = -0.1
-    private var inheritVelocity = false
-    private var gravity = 0.05
+
+    private data class LaunchSettings(
+        val speed: Double,
+        val pitchOffset: Double,
+        val yawOffset: Double,
+        val sidewaysOffset: Double,
+        val verticalOffset: Double,
+        val inheritVelocity: Boolean,
+        val gravity: Double,
+    )
+
+    @Volatile
+    private lateinit var settings: LaunchSettings
+
     private var hasGravityApi = true
+
+    @Volatile
+    private var potionGeneration = 0L
     private val activePotions = mutableMapOf<ThrownPotion, Int>()
     private var gravityTask: BukkitTask? = null
     private val insertion = ProjectileInsertion(plugin) { _, player -> isEnabled(player) }
@@ -48,13 +59,16 @@ class ModuleOldPotionThrowing(
     override fun reload() {
         clearPotions()
         val config = module()
-        speed = ConfigUtils.finiteDouble(config, "launch-speed", 0.5, 0.0, 10.0)
-        pitchOffset = ConfigUtils.finiteDouble(config, "pitch-offset", -20.0, -180.0, 180.0)
-        yawOffset = ConfigUtils.finiteDouble(config, "yaw-offset", 0.0, -180.0, 180.0)
-        sidewaysOffset = ConfigUtils.finiteDouble(config, "sideways-offset", 0.16, -4.0, 4.0)
-        verticalOffset = ConfigUtils.finiteDouble(config, "vertical-offset", -0.1, -4.0, 4.0)
-        gravity = ConfigUtils.finiteDouble(config, "gravity", 0.05, 0.0, 1.0)
-        inheritVelocity = config?.getBoolean("inherit-player-velocity", false) ?: false
+        settings =
+            LaunchSettings(
+                speed = ConfigUtils.finiteDouble(config, "launch-speed", 0.5, 0.0, 10.0),
+                pitchOffset = ConfigUtils.finiteDouble(config, "pitch-offset", -20.0, -180.0, 180.0),
+                yawOffset = ConfigUtils.finiteDouble(config, "yaw-offset", 0.0, -180.0, 180.0),
+                sidewaysOffset = ConfigUtils.finiteDouble(config, "sideways-offset", 0.16, -4.0, 4.0),
+                verticalOffset = ConfigUtils.finiteDouble(config, "vertical-offset", -0.1, -4.0, 4.0),
+                inheritVelocity = config?.getBoolean("inherit-player-velocity", false) ?: false,
+                gravity = ConfigUtils.finiteDouble(config, "gravity", 0.05, 0.0, 1.0),
+            )
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
@@ -70,17 +84,18 @@ class ModuleOldPotionThrowing(
             return
         }
         val shooter = potion.shooter as? Player ?: return
-        if (!isEnabled(shooter)) return
+        if (!RegionTasks.owns(shooter) || !isEnabled(shooter)) return
 
+        val launch = settings
         val eye = shooter.eyeLocation
         val shooterYaw = Math.toRadians(eye.yaw.toDouble())
-        val yaw = Math.toRadians(eye.yaw + yawOffset)
+        val yaw = Math.toRadians(eye.yaw + launch.yawOffset)
         val pitch = Math.toRadians(eye.pitch.toDouble())
         // Vanilla offsets only the sine in Y. Applying the offset to cos(pitch) changes the throw arc.
         val velocity =
             Vector(
                 -sin(yaw) * cos(pitch),
-                -sin(Math.toRadians(eye.pitch + pitchOffset)),
+                -sin(Math.toRadians(eye.pitch + launch.pitchOffset)),
                 cos(yaw) * cos(pitch),
             )
         // At the singular combination of a vertical look and a zero vertical sine, keep a finite vector.
@@ -88,8 +103,8 @@ class ModuleOldPotionThrowing(
         velocity.add(
             Vector(random.nextGaussian(), random.nextGaussian(), random.nextGaussian()).multiply(0.007499999832361937),
         )
-        velocity.multiply(speed)
-        if (inheritVelocity) {
+        velocity.multiply(launch.speed)
+        if (launch.inheritVelocity) {
             val inherited = shooter.velocity
             if (shooter.isOnGround) inherited.y = 0.0
             velocity.add(inherited)
@@ -97,10 +112,29 @@ class ModuleOldPotionThrowing(
 
         // Legacy servers cache the destination chunk before this event. Moving across its boundary
         // here can make insertion kill the projectile. Apply the offset after insertion instead.
-        val origin = eye.add(-cos(shooterYaw) * sidewaysOffset, verticalOffset, -sin(shooterYaw) * sidewaysOffset)
+        val origin =
+            eye.add(
+                -cos(shooterYaw) * launch.sidewaysOffset,
+                launch.verticalOffset,
+                -sin(shooterYaw) * launch.sidewaysOffset,
+            )
         insertion.position(potion, origin)
         potion.velocity = velocity
-        if (abs(gravity - 0.05) >= 1e-8) activePotions[potion] = potion.ticksLived
+        if (abs(launch.gravity - 0.05) < 1e-8) return
+        if (RegionTasks.isFolia()) {
+            val generation = potionGeneration
+            var previousAge = potion.ticksLived
+            RegionTasks.repeatWhile(plugin, potion, {
+                if (generation != potionGeneration || settings !== launch || !canAdjustGravity(potion)) {
+                    false
+                } else {
+                    previousAge = adjustGravity(potion, previousAge, launch.gravity)
+                    true
+                }
+            }, 1L, 1L)
+            return
+        }
+        activePotions[potion] = potion.ticksLived
         if (gravityTask == null && activePotions.isNotEmpty()) {
             gravityTask = plugin.server.scheduler.runTaskTimer(plugin, Runnable { adjustGravity() }, 1L, 1L)
         }
@@ -111,16 +145,28 @@ class ModuleOldPotionThrowing(
         while (iterator.hasNext()) {
             val entry = iterator.next()
             val potion = entry.key
-            val shooter = potion.shooter as? Player
-            if (!potion.isValid || potion.isOnGround || shooter == null || !isEnabled(shooter) ||
-                !usesGravity(potion)
-            ) {
+            if (!canAdjustGravity(potion)) {
                 iterator.remove()
                 continue
             }
-            val age = potion.ticksLived
-            if (age == entry.value) continue
-            entry.setValue(age)
+            entry.setValue(adjustGravity(potion, entry.value, settings.gravity))
+        }
+        if (activePotions.isEmpty()) clearPotions()
+    }
+
+    private fun canAdjustGravity(potion: ThrownPotion): Boolean {
+        if (!potion.isValid || potion.isOnGround) return false
+        val shooter = potion.shooter as? Player ?: return false
+        return isEnabled(shooter) && usesGravity(potion)
+    }
+
+    private fun adjustGravity(
+        potion: ThrownPotion,
+        previousAge: Int,
+        gravity: Double,
+    ): Int {
+        val age = potion.ticksLived
+        if (age != previousAge) {
             // Before-motion gravity (modern): adjust the upcoming native gravity before drag and movement.
             // After-motion gravity (older): replace the previous tick's gravity before the next movement.
             // Both need the same delta here, with no drag multiplier. The first native tick stays native.
@@ -128,7 +174,7 @@ class ModuleOldPotionThrowing(
             velocity.y -= gravity - 0.05
             potion.velocity = velocity
         }
-        if (activePotions.isEmpty()) clearPotions()
+        return age
     }
 
     private fun usesGravity(potion: ThrownPotion): Boolean {
@@ -143,6 +189,7 @@ class ModuleOldPotionThrowing(
     }
 
     private fun clearPotions() {
+        potionGeneration++
         gravityTask?.cancel()
         gravityTask = null
         activePotions.clear()

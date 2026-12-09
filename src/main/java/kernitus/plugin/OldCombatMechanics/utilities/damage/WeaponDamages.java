@@ -15,7 +15,7 @@ import org.bukkit.configuration.ConfigurationSection;
 
 public class WeaponDamages {
 
-  private static Map<String, Double> damages;
+  private static volatile Map<String, Double> damages;
 
   private static OCMMain plugin;
 

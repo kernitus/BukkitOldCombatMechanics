@@ -33,6 +33,11 @@ class FishingGravityIntegrationTest :
         val ocm = JavaPlugin.getPlugin(OCMMain::class.java)
         val module = ModuleLoader.getModules().filterIsInstance<ModuleFishingRodVelocity>().single()
         extensions(MainThreadDispatcherExtension(testPlugin))
+        lateinit var tickingChunk: AutoCloseable
+        beforeTest {
+            tickingChunk = keepProjectileChunkTicking(checkNotNull(Bukkit.getWorld("world")).getChunkAt(0, 0))
+        }
+        afterTest { tickingChunk.close() }
         test("real fishing item use respects configured gravity throughout native flight") {
             val previous = ocm.config.get("fishing-rod-velocity.gravity")
             val apiSamples = mutableListOf<String>()

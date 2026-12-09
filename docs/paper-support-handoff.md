@@ -8,7 +8,7 @@ Checked on 16 November 2026: GitHub lists v2.8.0 (26 October 2026) as the latest
 
 ## Copy for the wiki and download listings
 
-Version 2.8.0 onwards requires Paper or a compatible fork such as Purpur with the required Paper capabilities. Plain Spigot and CraftBukkit are rejected before configuration or combat modules initialise. The Minecraft range remains 1.9 to latest, with Paper 1.9.4 representing the 1.9 family in validation. Folia support is not claimed.
+Version 2.8.0 onwards requires Paper or a compatible fork such as Purpur with the required Paper capabilities. Plain Spigot and CraftBukkit are rejected before configuration or combat modules initialise. The Minecraft range remains 1.9 to latest, with Paper 1.9.4 representing the 1.9 family in validation. Version 2.8.0 predates Folia support.
 
 Use the Java version required by your chosen server. OCM retains Java 8 plugin bytecode; building OCM requires JDK 25. These are separate requirements.
 

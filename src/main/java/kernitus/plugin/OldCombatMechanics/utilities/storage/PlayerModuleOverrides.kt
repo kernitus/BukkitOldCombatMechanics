@@ -43,9 +43,16 @@ object PlayerModuleOverrides {
         moduleName: String,
     ): PlayerModuleOverride {
         requireOnline(human)
-        val perPlayer = overridesByPlayer[human.uniqueId] ?: return PlayerModuleOverride.DEFAULT
-        return perPlayer.getOrDefault(ModuleLoader.normaliseModuleName(moduleName), PlayerModuleOverride.DEFAULT)
+        return getOverride(human.uniqueId, moduleName)
     }
+
+    @JvmStatic
+    fun getOverride(
+        playerId: UUID,
+        moduleName: String,
+    ): PlayerModuleOverride =
+        overridesByPlayer[playerId]?.get(ModuleLoader.normaliseModuleName(moduleName))
+            ?: PlayerModuleOverride.DEFAULT
 
     @JvmStatic
     fun clearOverride(
@@ -62,8 +69,11 @@ object PlayerModuleOverrides {
     @JvmStatic
     fun clearAll(human: HumanEntity): Boolean {
         requireOnline(human)
-        return overridesByPlayer.remove(human.uniqueId) != null
+        return clearAll(human.uniqueId)
     }
+
+    @JvmStatic
+    fun clearAll(playerId: UUID): Boolean = overridesByPlayer.remove(playerId) != null
 
     @JvmStatic
     fun clearAll() {

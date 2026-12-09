@@ -56,7 +56,7 @@ public class Config {
     return settings == null ? null : settings.config;
   }
 
-  public static void reload() {
+  public static synchronized void reload() {
     final Settings settings = configHandler.loadConfig(Config::readSettings);
     active = settings;
     final FileConfiguration config = settings.config;

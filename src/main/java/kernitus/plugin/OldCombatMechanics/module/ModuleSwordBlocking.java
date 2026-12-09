@@ -8,7 +8,9 @@ package kernitus.plugin.OldCombatMechanics.module;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.CombatDamageProvenance;
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector;
 import org.bukkit.Bukkit;
@@ -36,22 +38,24 @@ import org.bukkit.scheduler.BukkitTask;
 public class ModuleSwordBlocking extends OCMModule {
 
   // Not using WeakHashMaps here, for extra reliability
-  private final Map<UUID, ItemStack> storedItems = new HashMap<>();
-  private final Map<UUID, LegacySwordBlockState> legacyStates = new HashMap<>();
+  private final Map<UUID, ItemStack> storedItems = new ConcurrentHashMap<>();
+  private final Map<UUID, LegacySwordBlockState> legacyStates = new ConcurrentHashMap<>();
   private BukkitTask legacyTask;
-  private final Map<Class<?>, Field> legacyShieldHandleFields = new HashMap<>();
+  private final Map<Class<?>, Field> legacyShieldHandleFields =
+      Collections.synchronizedMap(new HashMap<>());
   private long tickCounter;
-  private int restoreDelay;
+  private volatile int restoreDelay;
   private boolean paperSupported;
   private Object paperAdapter;
   private java.lang.reflect.Method paperApply;
   private java.lang.reflect.Method paperClear;
   private java.lang.reflect.Method paperIsBlockingSword;
-  private boolean startUsingItemApiMissing;
-  private boolean itemUseFailureReported;
-  private boolean playerIsHandRaisedUnavailable;
-  private Method craftPlayerGetHandleMethod;
-  private final Map<Class<?>, Method> nmsStartUsingItemCache = new HashMap<>();
+  private volatile boolean startUsingItemApiMissing;
+  private volatile boolean itemUseFailureReported;
+  private volatile boolean playerIsHandRaisedUnavailable;
+  private volatile Method craftPlayerGetHandleMethod;
+  private final Map<Class<?>, Method> nmsStartUsingItemCache =
+      Collections.synchronizedMap(new HashMap<>());
   private Object legacyShieldMarkerKey;
   private Object legacyShieldMarkerByteType;
   private Method itemMetaGetPersistentDataContainer;
@@ -63,12 +67,12 @@ public class ModuleSwordBlocking extends OCMModule {
   private final Map<EntityInteractionKey, Long> handledEntityInteractions = new HashMap<>();
   private long nextEntityInteractionPruneAtNanos;
   private static ModuleSwordBlocking INSTANCE;
-  private boolean blockCanBuildEventPlayerAvailable;
-  private boolean blockCanBuildEventPlayerUnavailable;
+  private volatile boolean blockCanBuildEventPlayerAvailable;
+  private volatile boolean blockCanBuildEventPlayerUnavailable;
 
   // Used until BlockCanBuildEvent#getPlayer() is confirmed available, and retained on legacy Bukkit
   // APIs where it is not available.
-  private Map<Location, UUID> lastInteractedBlocks;
+  private volatile Map<Location, UUID> lastInteractedBlocks;
 
   public ModuleSwordBlocking(OCMMain plugin) {
     super(plugin, "sword-blocking");
@@ -78,7 +82,7 @@ public class ModuleSwordBlocking extends OCMModule {
     // so keep
     // the last clicked block until direct BlockCanBuildEvent#getPlayer() is known to work on this
     // runtime.
-    lastInteractedBlocks = new WeakHashMap<>();
+    lastInteractedBlocks = Collections.synchronizedMap(new WeakHashMap<>());
 
     initialisePaperAdapter();
     initialiseLegacyShieldMarker();
@@ -88,40 +92,37 @@ public class ModuleSwordBlocking extends OCMModule {
   @Override
   public void reload() {
     restoreDelay = module().getInt("restoreDelay", 40);
-    handledEntityInteractions.clear();
-    nextEntityInteractionPruneAtNanos = 0L;
+    synchronized (handledEntityInteractions) {
+      handledEntityInteractions.clear();
+      nextEntityInteractionPruneAtNanos = 0L;
+    }
     final boolean cleanComponents =
         paperSupported && paperAdapter != null && !(isEnabled() && isPaperAnimationEnabled());
 
-    final Runnable cleanup =
-        () -> {
-          for (Player player : Bukkit.getOnlinePlayers()) {
-            final UUID id = player.getUniqueId();
-            if (!isEnabled(player) && areItemsStored(id)) {
-              final ItemStack offhand = player.getInventory().getItemInOffHand();
-              final LegacySwordBlockState state = legacyStates.get(id);
-              final boolean owned =
-                  hasTemporaryLegacyShieldMarker(offhand)
-                      || (state != null
-                          && state.nativeShield != null
-                          && state.nativeShield == nativeShieldIdentity(offhand));
-              if (owned) {
-                restore(player, true);
-              } else {
-                // A foreign replacement owns this slot now; discard our pending restoration.
-                storedItems.remove(id);
-                legacyStates.remove(id);
-                stopLegacyTaskIfIdle();
-              }
-            }
-            if (cleanComponents) sweepConsumableState(player, true);
-          }
-        };
+    RegionTasks.forEachPlayer(
+        plugin,
+        player -> {
+          if (!isEnabled(player)) restoreOwnedLegacyShield(player);
+          if (cleanComponents) sweepConsumableState(player, true);
+        });
+  }
 
-    if (Bukkit.isPrimaryThread()) {
-      cleanup.run();
+  private void restoreOwnedLegacyShield(Player player) {
+    final UUID id = player.getUniqueId();
+    if (!areItemsStored(id)) return;
+
+    final ItemStack offhand = player.getInventory().getItemInOffHand();
+    final LegacySwordBlockState state = legacyStates.get(id);
+    if (hasTemporaryLegacyShieldMarker(offhand)
+        || (state != null
+            && state.nativeShield != null
+            && state.nativeShield == nativeShieldIdentity(offhand))) {
+      restore(player, true);
     } else {
-      Bukkit.getScheduler().runTask(plugin, cleanup);
+      // Another plugin now owns the slot.
+      storedItems.remove(id);
+      removeLegacyState(id);
+      stopLegacyTaskIfIdle();
     }
   }
 
@@ -237,12 +238,12 @@ public class ModuleSwordBlocking extends OCMModule {
     Player player = getBlockCanBuildEventPlayerIfSupported(e);
     if (player == null && blockCanBuildEventPlayerUnavailable) {
       final Location blockLocation = e.getBlock().getLocation();
-      final UUID uuid =
-          lastInteractedBlocks == null ? null : lastInteractedBlocks.remove(blockLocation);
+      final Map<Location, UUID> blocks = lastInteractedBlocks;
+      final UUID uuid = blocks == null ? null : blocks.remove(blockLocation);
       player = uuid == null ? null : Bukkit.getServer().getPlayer(uuid);
     }
 
-    if (player == null || !isEnabled(player)) return;
+    if (player == null || !RegionTasks.owns(player) || !isEnabled(player)) return;
 
     doShieldBlock(player);
   }
@@ -259,10 +260,10 @@ public class ModuleSwordBlocking extends OCMModule {
     // This is also the case if the main hand item was used, e.g. a bow
     if (action == Action.RIGHT_CLICK_BLOCK && e.getHand() == EquipmentSlot.HAND) return;
     if (e.isBlockInHand()) {
-      if (!blockCanBuildEventPlayerAvailable && lastInteractedBlocks != null) {
+      final Map<Location, UUID> blocks = lastInteractedBlocks;
+      if (!blockCanBuildEventPlayerAvailable && blocks != null) {
         final Block clickedBlock = e.getClickedBlock();
-        if (clickedBlock != null)
-          lastInteractedBlocks.put(clickedBlock.getLocation(), player.getUniqueId());
+        if (clickedBlock != null) blocks.put(clickedBlock.getLocation(), player.getUniqueId());
       }
       return; // Handle failed block place in separate listener
     }
@@ -291,20 +292,22 @@ public class ModuleSwordBlocking extends OCMModule {
 
   private boolean markEntityInteractionHandled(
       Player player, org.bukkit.entity.Entity clickedEntity, EquipmentSlot hand) {
-    final long now = System.nanoTime();
-    lazyPruneHandledEntityInteractions(now, false);
+    synchronized (handledEntityInteractions) {
+      final long now = System.nanoTime();
+      lazyPruneHandledEntityInteractions(now, false);
 
-    final EntityInteractionKey key =
-        new EntityInteractionKey(player.getUniqueId(), clickedEntity.getUniqueId(), hand);
-    final Long expiresAt = handledEntityInteractions.get(key);
-    if (expiresAt != null && expiresAt > now) {
-      return false;
+      final EntityInteractionKey key =
+          new EntityInteractionKey(player.getUniqueId(), clickedEntity.getUniqueId(), hand);
+      final Long expiresAt = handledEntityInteractions.get(key);
+      if (expiresAt != null && expiresAt > now) {
+        return false;
+      }
+
+      handledEntityInteractions.put(key, now + ENTITY_INTERACTION_DEDUPE_WINDOW_NANOS);
+      lazyPruneHandledEntityInteractions(
+          now, handledEntityInteractions.size() >= ENTITY_INTERACTION_FORCE_PRUNE_SIZE);
+      return true;
     }
-
-    handledEntityInteractions.put(key, now + ENTITY_INTERACTION_DEDUPE_WINDOW_NANOS);
-    lazyPruneHandledEntityInteractions(
-        now, handledEntityInteractions.size() >= ENTITY_INTERACTION_FORCE_PRUNE_SIZE);
-    return true;
   }
 
   private void lazyPruneHandledEntityInteractions(long nowNanos, boolean force) {
@@ -400,18 +403,13 @@ public class ModuleSwordBlocking extends OCMModule {
   }
 
   @EventHandler(priority = EventPriority.HIGHEST)
-  public void onPlayerLogout(PlayerQuitEvent e) {
-    restore(e.getPlayer(), true);
-  }
-
-  @EventHandler(priority = EventPriority.HIGHEST)
   public void onPlayerDeath(PlayerDeathEvent e) {
     final Player p = e.getEntity();
     final UUID id = p.getUniqueId();
     final boolean hadMarkedTemporaryOffhand =
         hasTemporaryLegacyShieldMarker(p.getInventory().getItemInOffHand());
     final ItemStack storedOffhand = storedItems.remove(id);
-    final LegacySwordBlockState removedLegacyState = legacyStates.remove(id);
+    final LegacySwordBlockState removedLegacyState = removeLegacyState(id);
     if (storedOffhand == null && removedLegacyState == null) return;
 
     stopLegacyTaskIfIdle();
@@ -610,7 +608,7 @@ public class ModuleSwordBlocking extends OCMModule {
         // Just extend the restore deadline.
         final LegacySwordBlockState state = legacyStates.get(id);
         if (state != null) {
-          state.restoreAtTick = tickCounter + Math.max(0, restoreDelay);
+          state.restoreAtTick = currentRestoreTick(state) + Math.max(0, restoreDelay);
         }
       }
       return;
@@ -618,7 +616,7 @@ public class ModuleSwordBlocking extends OCMModule {
 
     p.getInventory().setItemInOffHand(storedItems.remove(id));
     if (!fromLegacyTask) {
-      legacyStates.remove(id);
+      removeLegacyState(id);
       stopLegacyTaskIfIdle();
     }
   }
@@ -627,9 +625,53 @@ public class ModuleSwordBlocking extends OCMModule {
     final UUID id = p.getUniqueId();
     final LegacySwordBlockState state =
         legacyStates.computeIfAbsent(id, ignored -> new LegacySwordBlockState(null));
-    state.restoreAtTick = tickCounter + Math.max(0, restoreDelay);
-    state.nextBlockingCheckTick = tickCounter + 10L;
-    ensureLegacyTaskRunning();
+    final long tick = currentRestoreTick(state);
+    state.restoreAtTick = tick + Math.max(0, restoreDelay);
+    state.nextBlockingCheckTick = tick + 10L;
+    if (RegionTasks.isFolia()) {
+      if (state.task == null) {
+        state.task =
+            RegionTasks.repeatWhile(
+                plugin,
+                p,
+                () -> {
+                  if (!p.isOnline() || legacyStates.get(id) != state) return false;
+                  state.tick++;
+                  tickLegacyRestore(p, state, state.tick);
+                  return legacyStates.get(id) == state;
+                },
+                1L,
+                1L);
+      }
+    } else {
+      ensureLegacyTaskRunning();
+    }
+  }
+
+  private long currentRestoreTick(LegacySwordBlockState state) {
+    return RegionTasks.isFolia() ? state.tick : legacyTask == null ? 0L : tickCounter;
+  }
+
+  private LegacySwordBlockState removeLegacyState(UUID id) {
+    final LegacySwordBlockState state = legacyStates.remove(id);
+    if (state != null && state.task != null) state.task.cancel();
+    return state;
+  }
+
+  private void tickLegacyRestore(Player player, LegacySwordBlockState state, long tick) {
+    final UUID id = player.getUniqueId();
+    if (tick >= state.nextBlockingCheckTick) {
+      if (!isPlayerBlocking(player)) {
+        restore(player, false, true);
+        removeLegacyState(id);
+        return;
+      }
+      state.nextBlockingCheckTick += 2L;
+    }
+    if (tick >= state.restoreAtTick) {
+      restore(player, false, true);
+      if (!storedItems.containsKey(id)) removeLegacyState(id);
+    }
   }
 
   // Older Bukkit has no persistent item marker. Retain the exact native stack, never infer
@@ -688,7 +730,7 @@ public class ModuleSwordBlocking extends OCMModule {
     } catch (NoSuchMethodError | AbstractMethodError ignored) {
       blockCanBuildEventPlayerUnavailable = true;
       if (lastInteractedBlocks == null) {
-        lastInteractedBlocks = new WeakHashMap<>();
+        lastInteractedBlocks = Collections.synchronizedMap(new WeakHashMap<>());
       }
       return null;
     }
@@ -1003,6 +1045,12 @@ public class ModuleSwordBlocking extends OCMModule {
   }
 
   private class ConsumableLifecycleHandler implements Listener {
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onLegacyQuit(PlayerQuitEvent event) {
+      // Listener registration can change before a pending per-player reload reaches its region.
+      restoreOwnedLegacyShield(event.getPlayer());
+    }
+
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onHeld(PlayerItemHeldEvent event) {
       if (!shouldHandleConsumable(event.getPlayer()) || !supportsPaperAnimation(event.getPlayer()))
@@ -1026,30 +1074,31 @@ public class ModuleSwordBlocking extends OCMModule {
       final int heldSlotAtEvent = player.getInventory().getHeldItemSlot();
       final org.bukkit.inventory.InventoryView viewAtEvent = player.getOpenInventory();
       // Apply/strip against the actual inventory after the swap has taken place.
-      Bukkit.getScheduler()
-          .runTask(
-              plugin,
-              () -> {
-                final PlayerInventory inv = player.getInventory();
-                final ItemStack main = inv.getItemInMainHand();
-                final ItemStack off = inv.getItemInOffHand();
-                final boolean mainStripped = stripConsumable(main);
-                final boolean offStripped = stripConsumable(off);
-                final org.bukkit.inventory.InventoryView currentView = player.getOpenInventory();
-                final boolean viewMatches = currentView == viewAtEvent;
-                final boolean mainApplied =
-                    shouldHandleConsumable(player)
-                        && supportsPaperAnimation(player)
-                        && inv.getHeldItemSlot() == heldSlotAtEvent
-                        && viewMatches
-                        && applyConsumableComponent(player, main);
-                if (mainStripped || mainApplied) {
-                  inv.setItemInMainHand(main);
-                }
-                if (offStripped) {
-                  inv.setItemInOffHand(off);
-                }
-              });
+      RegionTasks.later(
+          plugin,
+          player,
+          () -> {
+            final PlayerInventory inv = player.getInventory();
+            final ItemStack main = inv.getItemInMainHand();
+            final ItemStack off = inv.getItemInOffHand();
+            final boolean mainStripped = stripConsumable(main);
+            final boolean offStripped = stripConsumable(off);
+            final org.bukkit.inventory.InventoryView currentView = player.getOpenInventory();
+            final boolean viewMatches = currentView == viewAtEvent;
+            final boolean mainApplied =
+                shouldHandleConsumable(player)
+                    && supportsPaperAnimation(player)
+                    && inv.getHeldItemSlot() == heldSlotAtEvent
+                    && viewMatches
+                    && applyConsumableComponent(player, main);
+            if (mainStripped || mainApplied) {
+              inv.setItemInMainHand(main);
+            }
+            if (offStripped) {
+              inv.setItemInOffHand(off);
+            }
+          },
+          1L);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -1115,23 +1164,7 @@ public class ModuleSwordBlocking extends OCMModule {
                       continue;
                     }
 
-                    // Mirror previous behaviour: after 10 ticks, poll every 2 ticks for
-                    // stop-blocking.
-                    if (tickCounter >= state.nextBlockingCheckTick) {
-                      if (!isPlayerBlocking(player)) {
-                        restore(player, false, true);
-                        legacyStates.remove(uuid);
-                        continue;
-                      }
-                      state.nextBlockingCheckTick += 2L;
-                    }
-
-                    // Restore-delay timeout: attempt restore; if still blocking, restore()
-                    // reschedules.
-                    if (tickCounter >= state.restoreAtTick) {
-                      restore(player, false, true);
-                      if (!storedItems.containsKey(uuid)) legacyStates.remove(uuid);
-                    }
+                    tickLegacyRestore(player, state, tickCounter);
                   }
 
                   stopLegacyTaskIfIdle();
@@ -1156,6 +1189,8 @@ public class ModuleSwordBlocking extends OCMModule {
 
     private long restoreAtTick;
     private long nextBlockingCheckTick;
+    private long tick;
+    private RegionTasks.Task task;
   }
 
   private static final class EntityInteractionKey {

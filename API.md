@@ -99,7 +99,7 @@ val api = Bukkit.getServicesManager()
 
 ## Threading
 
-Call API methods from the Bukkit main server thread. The current contract does not guarantee async-safe access to Bukkit `Player` state, module state-change notifications, or future implementation details unless a future method explicitly documents different threading behaviour.
+On Paper, call the API on the Bukkit main thread. On Folia, call methods that take a player from that player’s owning region. If the caller is elsewhere, use the player’s entity scheduler. Modeset and override changes fire their events synchronously on that region.
 
 ---
 

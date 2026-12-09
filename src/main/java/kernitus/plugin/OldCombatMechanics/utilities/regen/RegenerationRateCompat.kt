@@ -7,6 +7,7 @@ package kernitus.plugin.OldCombatMechanics.utilities.regen
 
 import org.bukkit.entity.Player
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /** Paper HumanEntity rate accessors, verified on 1.19.2 and 1.21.11; absent on 1.12. */
 class RegenerationRateCompat {
@@ -21,7 +22,9 @@ class RegenerationRateCompat {
         val unsaturated: Field,
     )
 
-    private val rates = mutableMapOf<UUID, Rates>()
+    private val rates = ConcurrentHashMap<UUID, Rates>()
+
+    @Volatile
     private var available = true
 
     fun apply(
@@ -33,7 +36,7 @@ class RegenerationRateCompat {
             val saturated = player.saturatedRegenRate
             val unsaturated = player.unsaturatedRegenRate
             val state =
-                rates.getOrPut(player.uniqueId) {
+                rates.computeIfAbsent(player.uniqueId) {
                     Rates(Field(saturated, saturated), Field(unsaturated, unsaturated))
                 }
             update(state.saturated, saturated, ticks) { player.saturatedRegenRate = it }

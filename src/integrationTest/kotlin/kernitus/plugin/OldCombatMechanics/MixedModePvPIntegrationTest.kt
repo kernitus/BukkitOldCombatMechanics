@@ -1147,6 +1147,9 @@ class MixedModePvPIntegrationTest :
                     runSync {
                         setModeset(attacker, "old")
                         setModeset(defender, "new")
+                        val world = defender.world
+                        check(attacker.teleport(Location(world, 0.0, 100.0, 0.0)))
+                        check(defender.teleport(Location(world, 1.5, 100.0, 0.0)))
                         val (target, targetVelocity) = createVelocityRecordingPlayer(defender)
 
                         val hook = createFakeHook(attacker, target.location.clone().add(0.1, 0.0, 0.0), target)
@@ -1154,7 +1157,7 @@ class MixedModePvPIntegrationTest :
                         oldFishingKnockbackModule.onRodLand(event)
 
                         val velocity = targetVelocity()
-                        velocity.x shouldBe (-0.4 plusOrMinus 0.0001)
+                        velocity.x shouldBe (0.4 plusOrMinus 0.0001)
                         velocity.y shouldBe (0.4 plusOrMinus 0.0001)
                         velocity.z shouldBe (0.0 plusOrMinus 0.0001)
                     }

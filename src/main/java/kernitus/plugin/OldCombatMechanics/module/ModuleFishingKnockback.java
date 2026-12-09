@@ -10,6 +10,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.CombatDamageProvenance;
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector;
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.SpigotFunctionChooser;
@@ -28,7 +29,7 @@ public class ModuleFishingKnockback extends OCMModule {
 
   private final SpigotFunctionChooser<PlayerFishEvent, Object, Entity> getHookFunction;
   private final SpigotFunctionChooser<ProjectileHitEvent, Object, Entity> getHitEntityFunction;
-  private boolean knockbackNonPlayerEntities;
+  private volatile boolean knockbackNonPlayerEntities;
   private LegacyHitAccess legacyHitAccess;
   private boolean legacyHitAccessChecked;
 
@@ -61,11 +62,12 @@ public class ModuleFishingKnockback extends OCMModule {
 
     if (!(hook.getShooter() instanceof Player)) return;
     final Player rodder = (Player) hook.getShooter();
+    if (!RegionTasks.owns(rodder)) return;
     if (!isEnabled(rodder)) return;
 
     Entity hitEntity = getHitEntityFunction.apply(event);
     if (hitEntity == null) return; // If no entity was hit
-    if (!(hitEntity instanceof LivingEntity)) return;
+    if (!(hitEntity instanceof LivingEntity) || !RegionTasks.owns(hitEntity)) return;
     final LivingEntity livingEntity = (LivingEntity) hitEntity;
     if (!knockbackNonPlayerEntities && !(hitEntity instanceof Player)) return;
 

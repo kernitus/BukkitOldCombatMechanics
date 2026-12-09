@@ -27,7 +27,10 @@ internal class NativeLaunchMovement(
         val disabled: Field,
     )
 
+    @Volatile
     private var access: Access? = null
+
+    @Volatile
     private var unavailable = false
 
     fun inherited(player: Player): Vector? {

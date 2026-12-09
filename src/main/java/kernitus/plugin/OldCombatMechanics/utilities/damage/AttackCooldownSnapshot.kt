@@ -6,6 +6,7 @@
 package kernitus.plugin.OldCombatMechanics.utilities.damage
 
 import io.papermc.paper.event.player.PrePlayerAttackEntityEvent
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks
 import org.bukkit.Bukkit
 import org.bukkit.entity.HumanEntity
 import org.bukkit.event.Event
@@ -16,6 +17,7 @@ import org.bukkit.event.entity.EntityDamageEvent
 import org.bukkit.plugin.Plugin
 import org.bukkit.plugin.RegisteredListener
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Retains public preattack strength across native recharge resets before damage dispatch.
@@ -36,8 +38,12 @@ object AttackCooldownSnapshot {
         val frameMethod: String,
     )
 
-    private val attempts = mutableListOf<Attempt>()
-    private var active: Attempt? = null
+    private val attempts = ConcurrentHashMap<UUID, List<Attempt>>()
+
+    // The preattack and damage callbacks share a native call stack, including nested dispatches.
+    private val active = ThreadLocal<Attempt>()
+
+    @Volatile
     private var strengthAvailable = true
     private val listenerClass = RegisteredListener::class.java.name
 
@@ -47,7 +53,7 @@ object AttackCooldownSnapshot {
     @JvmStatic
     fun register(plugin: Plugin) {
         attempts.clear()
-        active = null
+        active.remove()
         strengthAvailable = true
         val eventClass =
             try {
@@ -62,14 +68,19 @@ object AttackCooldownSnapshot {
             }
         val listener = object : Listener {}
         Bukkit.getPluginManager().registerEvent(eventClass, listener, EventPriority.MONITOR, { _, event ->
-            capture(event as PrePlayerAttackEntityEvent)
+            capture(plugin, event as PrePlayerAttackEntityEvent)
         }, plugin)
         // A suppressed attack has no final damage callback. Bound pending observations with one
         // shared task, including when no subsequent attack arrives to replace that player's entry.
-        Bukkit.getScheduler().runTaskTimer(plugin, Runnable { attempts.clear() }, 1L, 1L)
+        if (!RegionTasks.isFolia()) {
+            Bukkit.getScheduler().runTaskTimer(plugin, Runnable { attempts.clear() }, 1L, 1L)
+        }
     }
 
-    private fun capture(event: PrePlayerAttackEntityEvent) {
+    private fun capture(
+        plugin: Plugin,
+        event: PrePlayerAttackEntityEvent,
+    ) {
         if (!strengthAvailable) return
         val stack = Thread.currentThread().stackTrace
         // Capture the native caller rather than depending on mapped attack method names.
@@ -84,7 +95,10 @@ object AttackCooldownSnapshot {
             return
         }
         val frameFromBottom = stack.size - nativeIndex
-        attempts.removeAll { it.player == event.player.uniqueId && it.frameFromBottom >= frameFromBottom }
+        val playerId = event.player.uniqueId
+        attempts.computeIfPresent(playerId) { _, observations ->
+            observations.filter { it.frameFromBottom < frameFromBottom }.takeIf { it.isNotEmpty() }
+        }
         if (event.isCancelled || !event.willAttack()) return
         val strength =
             try {
@@ -95,44 +109,57 @@ object AttackCooldownSnapshot {
                 return
             }
         val frame = stack[nativeIndex]
-        attempts.add(
+        val attempt =
             Attempt(
-                event.player.uniqueId,
+                playerId,
                 event.attacked.uniqueId,
                 strength,
                 dispatchDepth(stack),
                 frameFromBottom,
                 frame.className,
                 frame.methodName,
-            ),
-        )
+            )
+        attempts.compute(playerId) { _, observations -> observations.orEmpty() + attempt }
+        if (RegionTasks.isFolia()) {
+            val discard =
+                Runnable {
+                    attempts.computeIfPresent(playerId) { _, observations ->
+                        observations.filter { it !== attempt }.takeIf { it.isNotEmpty() }
+                    }
+                }
+            RegionTasks.later(plugin, event.player, discard, discard, 1L)
+        }
     }
 
     /** The returned scope also masks an outer snapshot while processing foreign nested damage. */
     @JvmStatic
     fun enter(event: EntityDamageEvent): Scope {
-        val previous = active
-        active = null
-        if (attempts.isNotEmpty() && event is EntityDamageByEntityEvent &&
+        val previous = active.get()
+        active.remove()
+        if (event is EntityDamageByEntityEvent &&
             event.cause == EntityDamageEvent.DamageCause.ENTITY_ATTACK
         ) {
-            val stack = Thread.currentThread().stackTrace
-            val depth = dispatchDepth(stack)
-            val match =
-                attempts.lastOrNull {
-                    val index = stack.size - it.frameFromBottom
-                    it.player == event.damager.uniqueId && it.target == event.entity.uniqueId && it.depth == depth &&
-                        index >= 0 && stack[index].className == it.frameClass &&
-                        stack[index].methodName == it.frameMethod
+            attempts.computeIfPresent(event.damager.uniqueId) { _, observations ->
+                val stack = Thread.currentThread().stackTrace
+                val depth = dispatchDepth(stack)
+                val match =
+                    observations.lastOrNull {
+                        val index = stack.size - it.frameFromBottom
+                        it.target == event.entity.uniqueId && it.depth == depth &&
+                            index >= 0 && stack[index].className == it.frameClass &&
+                            stack[index].methodName == it.frameMethod
+                    }
+                if (match == null) {
+                    observations
+                } else {
+                    active.set(match)
+                    observations.filter { it !== match }.takeIf { it.isNotEmpty() }
                 }
-            if (match != null) {
-                attempts.remove(match)
-                active = match
             }
         }
-        return Scope { active = previous }
+        return Scope { if (previous == null) active.remove() else active.set(previous) }
     }
 
     @JvmStatic
-    fun strength(entity: HumanEntity): Float? = active?.takeIf { it.player == entity.uniqueId }?.strength
+    fun strength(entity: HumanEntity): Float? = active.get()?.takeIf { it.player == entity.uniqueId }?.strength
 }

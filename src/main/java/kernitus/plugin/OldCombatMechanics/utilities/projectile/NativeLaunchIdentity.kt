@@ -9,10 +9,12 @@ import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
 import org.bukkit.entity.Player
 import org.bukkit.inventory.ItemStack
 import java.lang.reflect.Field
+import java.util.Optional
+import java.util.concurrent.ConcurrentHashMap
 
 /** The Paper event carries a Craft mirror of the native stack actually used, including its hand identity. */
 internal class NativeLaunchIdentity {
-    private val fields = mutableMapOf<Class<*>, Field?>()
+    private val fields = ConcurrentHashMap<Class<*>, Optional<Field>>()
 
     fun mainHand(
         player: Player,
@@ -27,9 +29,10 @@ internal class NativeLaunchIdentity {
     private fun nativeStack(item: ItemStack): Any? =
         try {
             val field =
-                fields.getOrPut(item.javaClass) {
-                    Reflector.getField(item.javaClass, "handle")
-                }
+                fields
+                    .computeIfAbsent(item.javaClass) {
+                        Optional.ofNullable(Reflector.getField(it, "handle"))
+                    }.orElse(null)
             field?.get(item)
         } catch (_: RuntimeException) {
             null

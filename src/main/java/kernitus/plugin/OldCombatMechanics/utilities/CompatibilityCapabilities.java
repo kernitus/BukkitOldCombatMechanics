@@ -8,7 +8,9 @@ package kernitus.plugin.OldCombatMechanics.utilities;
 import com.cryptomorin.xseries.XAttribute;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.WorldBorder;
 import org.bukkit.attribute.Attribute;
 import org.bukkit.block.Block;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -21,6 +23,7 @@ public final class CompatibilityCapabilities {
       findMethod(Player.class, "attack", Entity.class);
   private static final Method YAML_PARSE_COMMENTS_METHOD = findYamlParseCommentsMethod();
   private static volatile boolean blockIsPassableAvailable = true;
+  private static volatile boolean borderIsInsideAvailable = true;
 
   private CompatibilityCapabilities() {}
 
@@ -42,6 +45,26 @@ public final class CompatibilityCapabilities {
 
   private static boolean legacyBlockPassable(Block block) {
     return !block.getType().isSolid();
+  }
+
+  public static boolean isInsideWorldBorder(Location location) {
+    final WorldBorder border = location.getWorld().getWorldBorder();
+    if (borderIsInsideAvailable) {
+      try {
+        return border.isInside(location);
+      } catch (NoSuchMethodError absent) {
+        borderIsInsideAvailable = false;
+      }
+    }
+    // Older servers consider a block inside if it overlaps the border on both horizontal axes.
+    final Location centre = border.getCenter();
+    final double radius = border.getSize() / 2.0;
+    final int x = location.getBlockX();
+    final int z = location.getBlockZ();
+    return x + 1.0 > centre.getX() - radius
+        && x < centre.getX() + radius
+        && z + 1.0 > centre.getZ() - radius
+        && z < centre.getZ() + radius;
   }
 
   public static boolean canPreserveYamlComments() {

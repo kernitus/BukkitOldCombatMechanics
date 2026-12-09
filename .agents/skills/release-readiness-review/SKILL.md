@@ -23,7 +23,7 @@ Use this skill before changing or reviewing release workflows, publishing metada
 
 ## Current release notes
 
-- Development builds require Paper or compatible forks; plain Spigot and CraftBukkit are rejected. SpigotMC and BukkitDev remain distribution venues, and Bukkit-category metadata remains intact. No Folia support is claimed.
+- Development builds require Paper or compatible forks; plain Spigot and CraftBukkit are rejected. SpigotMC and BukkitDev remain distribution venues, and Bukkit-category metadata remains intact. Development builds also support Folia on the versions listed in the README.
 - The first stable Paper-only release is unassigned. Published 2.7.0 advertises Spigot support; do not infer a stable release number from `2.7.1-SNAPSHOT`. See `docs/paper-support-handoff.md` for local handoff text.
 
 - GitHub release asset uses stable filename `OldCombatMechanics.jar` without a version suffix.

@@ -12,6 +12,7 @@ import kernitus.plugin.OldCombatMechanics.updater.SpigetUpdateChecker;
 import kernitus.plugin.OldCombatMechanics.utilities.CompatibilityCapabilities;
 import kernitus.plugin.OldCombatMechanics.utilities.Config;
 import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import org.bukkit.ChatColor;
 import org.bukkit.entity.Player;
 
@@ -46,16 +47,15 @@ public class UpdateChecker {
     if (player == null) {
       messages.forEach(Messenger::info);
     } else if (!messages.isEmpty() && plugin.isEnabled()) {
-      plugin
-          .getServer()
-          .getScheduler()
-          .runTask(
-              plugin,
-              () -> {
-                if (player.isOnline() && player.hasPermission(NOTIFY_PERMISSION)) {
-                  messages.forEach(player::sendMessage);
-                }
-              });
+      RegionTasks.later(
+          plugin,
+          player,
+          () -> {
+            if (player.isOnline() && player.hasPermission(NOTIFY_PERMISSION)) {
+              messages.forEach(player::sendMessage);
+            }
+          },
+          1L);
     }
   }
 

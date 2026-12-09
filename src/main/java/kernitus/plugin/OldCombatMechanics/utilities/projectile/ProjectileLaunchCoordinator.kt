@@ -10,6 +10,7 @@ import kernitus.plugin.OldCombatMechanics.module.ModuleOldPotionThrowing
 import kernitus.plugin.OldCombatMechanics.module.ModuleOldProjectileTrajectory
 import kernitus.plugin.OldCombatMechanics.module.ModuleProjectileShootOffset
 import kernitus.plugin.OldCombatMechanics.module.ModuleRelativeProjectileVelocity
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
 import org.bukkit.Location
 import org.bukkit.Material
@@ -42,7 +43,7 @@ class ProjectileLaunchCoordinator(
     private val identity = NativeLaunchIdentity()
     private val movement = NativeLaunchMovement(plugin)
     private val insertion = ProjectileInsertion(plugin) { _, player -> offset.isEnabled(player) }
-    private val corrected = Collections.newSetFromMap(WeakHashMap<Projectile, Boolean>())
+    private val corrected = Collections.newSetFromMap(Collections.synchronizedMap(WeakHashMap<Projectile, Boolean>()))
     private val arrowTypes = setOf("ARROW", "SPECTRAL_ARROW", "TIPPED_ARROW")
 
     private data class Launch(
@@ -54,10 +55,12 @@ class ProjectileLaunchCoordinator(
         val origin: Location,
     )
 
-    private val launches = WeakHashMap<Event, Launch>()
+    private val launches = Collections.synchronizedMap(WeakHashMap<Event, Launch>())
     private val random = Random()
     private var throwableAttribution = true
     private var reportedAbsence = false
+
+    @Volatile
     private var customBows = emptySet<Material>()
 
     init {
@@ -185,7 +188,8 @@ class ProjectileLaunchCoordinator(
     }
 
     private fun canCorrect(player: Player): Boolean =
-        trajectory.isEnabled(player) || offset.isEnabled(player) || relative.isEnabled(player)
+        RegionTasks.owns(player) &&
+            (trajectory.isEnabled(player) || offset.isEnabled(player) || relative.isEnabled(player))
 
     private fun potionOwnsLaunch(
         player: Player,
@@ -228,6 +232,7 @@ class ProjectileLaunchCoordinator(
 
     private fun correct(launch: Launch) {
         val (projectile, player, material, force, inherited) = launch
+        if (!RegionTasks.owns(player)) return
         // The existing potion module owns its complete launch, including configured gravity and inheritance.
         if (potionOwnsLaunch(player, material)) return
         val changeTrajectory = trajectory.isEnabled(player)

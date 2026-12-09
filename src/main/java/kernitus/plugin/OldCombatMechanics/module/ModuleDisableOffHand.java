@@ -8,6 +8,7 @@ package kernitus.plugin.OldCombatMechanics.module;
 import java.util.Collection;
 import java.util.List;
 import java.util.function.BiPredicate;
+import java.util.function.Predicate;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.ConfigUtils;
 import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
@@ -33,9 +34,8 @@ import org.bukkit.inventory.PlayerInventory;
 public class ModuleDisableOffHand extends OCMModule {
 
   private static final int OFFHAND_SLOT = 40;
-  private List<Material> materials;
-  private String deniedMessage;
-  private BlockType blockType;
+  private volatile Predicate<Material> allowed;
+  private volatile String deniedMessage;
 
   public ModuleDisableOffHand(OCMMain plugin) {
     super(plugin, "disable-offhand");
@@ -44,8 +44,10 @@ public class ModuleDisableOffHand extends OCMModule {
 
   @Override
   public void reload() {
-    blockType = module().getBoolean("whitelist") ? BlockType.WHITELIST : BlockType.BLACKLIST;
-    materials = ConfigUtils.loadMaterialList(module(), "items");
+    final BlockType blockType =
+        module().getBoolean("whitelist") ? BlockType.WHITELIST : BlockType.BLACKLIST;
+    final List<Material> materials = ConfigUtils.loadMaterialList(module(), "items");
+    allowed = material -> blockType.isAllowed(materials, material);
     deniedMessage = module().getString("denied-message");
   }
 
@@ -158,7 +160,7 @@ public class ModuleDisableOffHand extends OCMModule {
       return false;
     }
 
-    return !blockType.isAllowed(materials, item.getType());
+    return !allowed.test(item.getType());
   }
 
   private enum BlockType {

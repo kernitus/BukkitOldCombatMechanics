@@ -7,6 +7,7 @@ package kernitus.plugin.OldCombatMechanics.utilities.damage
 
 import kernitus.plugin.OldCombatMechanics.OCMMain
 import kernitus.plugin.OldCombatMechanics.module.ModulePlayerKnockback
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks
 import org.bukkit.Bukkit
 import org.bukkit.entity.Entity
 import org.bukkit.entity.Player
@@ -19,6 +20,8 @@ import org.bukkit.event.entity.EntityDamageByEntityEvent
 import org.bukkit.event.entity.EntityEvent
 import org.bukkit.util.Vector
 import java.lang.reflect.Method
+import java.util.Collections
+import java.util.WeakHashMap
 
 /** Optional event types stay behind a cached bridge so legacy servers can load the module. */
 class ArrowKnockbackCompat(
@@ -36,7 +39,7 @@ class ArrowKnockbackCompat(
             }
     }
 
-    private val corrected = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Projectile, Boolean>())
+    private val corrected = Collections.newSetFromMap(Collections.synchronizedMap(WeakHashMap<Projectile, Boolean>()))
 
     private class Hook(
         val type: Class<out Event>,
@@ -114,10 +117,11 @@ class ArrowKnockbackCompat(
         val victim = (event as EntityEvent).entity
         val damage = victim.lastDamageCause as? EntityDamageByEntityEvent ?: return null
         val arrow = damage.damager as? Projectile ?: return null
+        if (!RegionTasks.owns(arrow)) return null
         // AbstractArrow is absent from legacy APIs; these native entity types are stable.
         if (arrow.type.name != "ARROW" && arrow.type.name != "SPECTRAL_ARROW") return null
         if (damage.isCancelled || damage.cause != org.bukkit.event.entity.EntityDamageEvent.DamageCause.PROJECTILE ||
-            (source != arrow && source != arrow.shooter)
+            (source != arrow && source != shooter(arrow))
         ) {
             return null
         }
@@ -140,14 +144,27 @@ class ArrowKnockbackCompat(
         return arrow
     }
 
+    private fun shooter(arrow: Projectile): Entity? {
+        if (!RegionTasks.isFolia()) return arrow.shooter as? Entity
+        // Folia may expose a cached remote shooter via getShooter. Look up only the owner
+        // identity, then require ownership before reading any state from its entity.
+        return try {
+            val id = arrow.ownerUniqueId ?: return null
+            arrow.world.getEntity(id)?.takeIf(RegionTasks::owns)
+        } catch (_: NoSuchMethodError) {
+            null
+        }
+    }
+
     private fun correct(
         hook: Hook,
         event: Event,
     ) {
         val victim = (event as EntityEvent).entity as? Player ?: return
         val source = hook.source.invoke(event) as Entity
+        if (!RegionTasks.owns(source)) return
         val arrow = arrow(event, source) ?: return
-        val shooter = arrow.shooter as? Entity ?: return
+        val shooter = shooter(arrow) ?: return
         val before = victim.velocity
         val input = module.arrowInput(victim, before)
         if (!module.isEnabled(shooter, victim) && input == before) return
@@ -190,6 +207,7 @@ class ArrowKnockbackCompat(
     ) {
         val victim = (event as EntityEvent).entity as? Player ?: return
         val source = hook.source.invoke(event) as Entity
+        if (!RegionTasks.owns(source)) return
         val before = victim.velocity
         val cancelled = (event as Cancellable).isCancelled
         val arrow = arrow(event, source)

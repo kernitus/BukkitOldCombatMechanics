@@ -6,6 +6,7 @@
 package kernitus.plugin.OldCombatMechanics.utilities.projectile
 
 import kernitus.plugin.OldCombatMechanics.OCMMain
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
 import org.bukkit.Location
 import org.bukkit.entity.Player
@@ -17,6 +18,7 @@ import org.bukkit.event.Listener
 import org.bukkit.scheduler.BukkitTask
 import org.bukkit.util.Vector
 import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
 
 /** Positions an unborn projectile before modern section selection or after legacy chunk insertion. */
 class ProjectileInsertion(
@@ -24,16 +26,19 @@ class ProjectileInsertion(
     private val eligible: (Projectile, Player) -> Boolean,
 ) {
     private val pendingOffsets = mutableMapOf<Projectile, Vector>()
-    private val handles = mutableMapOf<Class<*>, Method>()
+    private val handles = ConcurrentHashMap<Class<*>, Method>()
+
+    @Volatile
     private var modernInsertion: Boolean? = null
+
+    @Volatile
     private var positionBridgeFailed = false
-    private var nativeHandle: Method? = null
     private var nativeSetPosition: Method? = null
     private val additionListener = object : Listener {}
     private var task: BukkitTask? = null
 
     init {
-        registerAdditionListener()
+        if (!RegionTasks.isFolia()) registerAdditionListener()
         plugin.addDisableListener {
             clear()
             HandlerList.unregisterAll(additionListener)
@@ -44,7 +49,11 @@ class ProjectileInsertion(
         projectile: Projectile,
         origin: Location,
     ) {
+        // Folia can change ownership when a teleport is queued, while this native launch
+        // still needs to finish inserting the projectile in its current region.
+        if (RegionTasks.isFolia() && !RegionTasks.owns(origin)) return
         if (positionBeforeModernInsertion(projectile, origin)) return
+        if (RegionTasks.isFolia()) return
         pendingOffsets[projectile] = origin.toVector().subtract(projectile.location.toVector())
         if (task == null) {
             task =
@@ -100,9 +109,8 @@ class ProjectileInsertion(
         } catch (failure: ReflectiveOperationException) {
             positionBridgeFailed = true
             modernInsertion = true // Avoid an unsafe post-add attempt if inspection failed.
-            plugin.logger.warning(
-                "Projectile launch positioning is unavailable; using the next-tick offset: ${failure.message}",
-            )
+            val fallback = if (RegionTasks.isFolia()) "preserving the native position" else "using the next-tick offset"
+            plugin.logger.warning("Projectile launch positioning is unavailable; $fallback: ${failure.message}")
             false
         }
     }
@@ -111,39 +119,43 @@ class ProjectileInsertion(
         projectile: Projectile,
         origin: Location,
     ): Boolean {
-        if (modernInsertion == null) {
-            nativeHandle =
-                handles.getOrPut(
-                    projectile.javaClass,
-                ) { checkNotNull(Reflector.getMethod(projectile.javaClass, "getHandle")) }
-            val handle = nativeHandle?.invoke(projectile)
-            var type: Class<*>? = handle?.javaClass
-            while (type != null && type.declaredFields.none { it.name == "updatingSectionStatus" }) {
-                type = type.superclass
-            }
-            // Paper's section-based insertion runs the launch event before selecting the section.
-            // Its post-add callback forbids movement, unlike the legacy chunk insertion callback.
-            modernInsertion = type != null
-            if (type != null) {
-                nativeSetPosition = Reflector.getMethod(type, "setPos", "double", "double", "double")
-            }
-        }
+        if (modernInsertion == null) inspectInsertion(projectile)
         if (modernInsertion != true) return false
-        if (projectile.teleport(origin) && projectile.location.distanceSquared(origin) < 1e-12) return true
+        if (!RegionTasks.isFolia() && projectile.teleport(origin) &&
+            projectile.location.distanceSquared(origin) < 1e-12
+        ) {
+            return true
+        }
         // Newer Paper rejects API teleport before validity is published. Move this same unborn
         // entity through its normal native setter, before insertion has selected its section.
         val setter = nativeSetPosition ?: return false
         setter.invoke(
-            handles
-                .getOrPut(projectile.javaClass) {
-                    checkNotNull(Reflector.getMethod(projectile.javaClass, "getHandle"))
-                }.invoke(projectile),
+            nativeHandle(projectile),
             origin.x,
             origin.y,
             origin.z,
         )
         return projectile.location.distanceSquared(origin) < 1e-12
     }
+
+    @Synchronized
+    private fun inspectInsertion(projectile: Projectile) {
+        if (modernInsertion != null) return
+        var type: Class<*>? = nativeHandle(projectile).javaClass
+        while (type != null && type.declaredFields.none { it.name == "updatingSectionStatus" }) {
+            type = type.superclass
+        }
+        // Paper's section-based insertion runs the launch event before selecting the section.
+        // Its post-add callback forbids movement, unlike the legacy chunk insertion callback.
+        nativeSetPosition = type?.let { Reflector.getMethod(it, "setPos", "double", "double", "double") }
+        modernInsertion = type != null
+    }
+
+    private fun nativeHandle(projectile: Projectile): Any =
+        handles
+            .computeIfAbsent(projectile.javaClass) {
+                checkNotNull(Reflector.getMethod(it, "getHandle"))
+            }.invoke(projectile)
 
     private fun applyPendingOffset(projectile: Projectile) {
         val offset = pendingOffsets[projectile] ?: return

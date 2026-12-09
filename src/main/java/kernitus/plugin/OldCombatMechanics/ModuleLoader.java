@@ -35,7 +35,7 @@ public class ModuleLoader {
     ModuleLoader.eventRegistry = new EventRegistry(plugin);
   }
 
-  public static void toggleModules() {
+  public static synchronized void toggleModules() {
     final EntityDamageByEntityListener damageListener = EntityDamageByEntityListener.getINSTANCE();
     if (damageListener != null) damageListener.updateActivation();
 

@@ -12,7 +12,9 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector;
 import kernitus.plugin.OldCombatMechanics.utilities.regen.LegacyRegenerationTracker;
 import kernitus.plugin.OldCombatMechanics.utilities.regen.RegenerationRateCompat;
@@ -36,14 +38,14 @@ public class ModulePlayerRegen extends OCMModule {
   private final RegenerationRateCompat rates = new RegenerationRateCompat();
   private final LegacyRegenerationTracker tracker = new LegacyRegenerationTracker();
   private final Map<UUID, Player> legacyPlayers = new HashMap<>();
-  private final Map<UUID, Deque<RegenCharge>> pendingCharges = new HashMap<>();
+  private final Map<UUID, Deque<RegenCharge>> pendingCharges = new ConcurrentHashMap<>();
   private final boolean exhaustionEventAvailable;
   private static final Method FAST_REGEN =
       Reflector.getMethod(EntityRegainHealthEvent.class, "isFastRegen");
   private BukkitTask tickTask;
-  private int intervalTicks;
-  private double healAmount;
-  private float exhaustionToApply;
+  private volatile int intervalTicks;
+  private volatile double healAmount;
+  private volatile float exhaustionToApply;
   private EntityRegainHealthEvent ownedHeal;
 
   public ModulePlayerRegen(OCMMain plugin) {
@@ -51,6 +53,13 @@ public class ModulePlayerRegen extends OCMModule {
     exhaustionEventAvailable = hasExhaustionEvent();
     if (exhaustionEventAvailable)
       Bukkit.getPluginManager().registerEvents(new ExhaustionListener(), plugin);
+    Bukkit.getPluginManager()
+        .registerEvent(
+            PlayerQuitEvent.class,
+            new Listener() {},
+            EventPriority.NORMAL,
+            (listener, event) -> onQuit((PlayerQuitEvent) event),
+            plugin);
     // This callback survives Config.toggleModules unregistering the module listener.
     plugin.addDisableListener(this::shutdown);
     reload();
@@ -64,7 +73,7 @@ public class ModulePlayerRegen extends OCMModule {
                 Integer.MAX_VALUE, Math.max(1L, Math.round(module().getLong("interval") / 50.0)));
     healAmount = module().getDouble("amount");
     exhaustionToApply = (float) module().getDouble("exhaustion");
-    for (Player player : Bukkit.getOnlinePlayers()) refresh(player);
+    RegionTasks.forEachPlayer(plugin, this::refresh);
   }
 
   @Override
@@ -76,6 +85,10 @@ public class ModulePlayerRegen extends OCMModule {
     if (!isEnabled(player) || player.isDead()) {
       release(player);
     } else if (!rates.apply(player, intervalTicks)) {
+      // Folia supports the public regeneration-rate API.
+      if (RegionTasks.isFolia()) {
+        throw new IllegalStateException("Folia is missing the player regeneration-rate API");
+      }
       legacyPlayers.put(player.getUniqueId(), player);
       if (tickTask == null)
         tickTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L);
@@ -151,23 +164,23 @@ public class ModulePlayerRegen extends OCMModule {
             suppressed,
             exhaustionEventAvailable ? 0 : legacyRegenerationCost(player, event));
     pendingCharges.computeIfAbsent(uuid, ignored -> new ArrayDeque<>()).addLast(charge);
-    Bukkit.getScheduler()
-        .runTaskLater(
-            plugin,
-            () -> {
-              final Deque<RegenCharge> pending = pendingCharges.get(uuid);
-              if (pending != null) {
-                pending.remove(charge);
-                if (pending.isEmpty()) pendingCharges.remove(uuid);
-              }
-              if (charge.handled || exhaustionEventAvailable || !player.isOnline()) return;
-              // FoodMetaData adds after the event, including cancelled heals. Correct before
-              // the next native food tick, retaining later plugin additions. At the cap of 40,
-              // indistinguishable foreign additions remain an explicit fallback limitation.
-              player.setExhaustion(
-                  Math.max(0, player.getExhaustion() - charge.nativeCost + charge.amount()));
-            },
-            1L);
+    RegionTasks.later(
+        plugin,
+        player,
+        () -> {
+          final Deque<RegenCharge> pending = pendingCharges.get(uuid);
+          if (pending != null) {
+            pending.remove(charge);
+            if (pending.isEmpty()) pendingCharges.remove(uuid);
+          }
+          if (charge.handled || exhaustionEventAvailable || !player.isOnline()) return;
+          // FoodMetaData adds after the event, including cancelled heals. Correct before
+          // the next native food tick, retaining later plugin additions. At the cap of 40,
+          // indistinguishable foreign additions remain an explicit fallback limitation.
+          player.setExhaustion(
+              Math.max(0, player.getExhaustion() - charge.nativeCost + charge.amount()));
+        },
+        1L);
   }
 
   private float legacyRegenerationCost(Player player, EntityRegainHealthEvent event) {
@@ -246,7 +259,9 @@ public class ModulePlayerRegen extends OCMModule {
   }
 
   private void shutdown() {
-    for (Player player : Bukkit.getOnlinePlayers()) release(player);
+    Bukkit.getOnlinePlayers().stream()
+        .filter(player -> !RegionTasks.isFolia() || RegionTasks.owns(player))
+        .forEach(this::release);
     pendingCharges.clear();
   }
 
@@ -267,11 +282,12 @@ public class ModulePlayerRegen extends OCMModule {
 
   @EventHandler
   public void onRespawn(PlayerRespawnEvent event) {
-    Bukkit.getScheduler().runTask(plugin, () -> refresh(event.getPlayer()));
+    RegionTasks.later(plugin, event.getPlayer(), () -> refresh(event.getPlayer()), 1L);
   }
 
-  @EventHandler
   public void onQuit(PlayerQuitEvent event) {
-    release(event.getPlayer());
+    final Player player = event.getPlayer();
+    release(player);
+    pendingCharges.remove(player.getUniqueId());
   }
 }

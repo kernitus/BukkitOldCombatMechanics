@@ -7,8 +7,10 @@ package kernitus.plugin.OldCombatMechanics.module;
 
 import com.cryptomorin.xseries.XEnchantment;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.DamageTypeTags;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -34,7 +36,7 @@ public class ModuleOldArmourDurability extends OCMModule {
   // - Entries expire after 1 tick, which is long enough for the follow-up PlayerItemDamageEvents to
   // fire but
   //   short enough to not interfere with unrelated armour wear later.
-  private final Map<UUID, ExplosionDamagedArmour> explosionDamaged = new HashMap<>();
+  private final Map<UUID, ExplosionDamagedArmour> explosionDamaged = new ConcurrentHashMap<>();
   private BukkitTask explosionCleanupTask;
   private long explosionTickCounter;
 
@@ -110,8 +112,15 @@ public class ModuleOldArmourDurability extends OCMModule {
         Arrays.stream(player.getInventory().getArmorContents())
             .filter(Objects::nonNull)
             .collect(Collectors.toList());
-    explosionDamaged.put(uuid, new ExplosionDamagedArmour(armour, explosionTickCounter + 1L));
-    ensureExplosionCleanupTaskRunning();
+    final ExplosionDamagedArmour data =
+        new ExplosionDamagedArmour(armour, explosionTickCounter + 1L);
+    explosionDamaged.put(uuid, data);
+    if (RegionTasks.isFolia()) {
+      final Runnable expire = () -> explosionDamaged.remove(uuid, data);
+      RegionTasks.later(plugin, player, expire, expire, 1L);
+    } else {
+      ensureExplosionCleanupTaskRunning();
+    }
 
     debug("Detected explosion!", player);
   }

@@ -16,6 +16,7 @@ import io.kotest.matchers.ints.shouldBeExactly
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.shouldBe
+import kernitus.plugin.OldCombatMechanics.module.ModuleOldArmourStrength
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.getPlayerData
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.setPlayerData
@@ -47,8 +48,16 @@ import kotlin.math.abs
 class FireAspectOverdamageIntegrationTest :
     FunSpec({
         val plugin = JavaPlugin.getPlugin(OCMTestMain::class.java)
+        val ocm = JavaPlugin.getPlugin(OCMMain::class.java)
+        val armour = ModuleLoader.getModules().filterIsInstance<ModuleOldArmourStrength>().single()
+        val armourRandomness = "old-armour-strength.randomness"
 
         extensions(MainThreadDispatcherExtension(plugin))
+
+        fun setArmourRandomness(value: Any?) {
+            ocm.config.set(armourRandomness, value)
+            armour.reload()
+        }
 
         fun runSync(action: () -> Unit) {
             if (Bukkit.isPrimaryThread()) {
@@ -757,9 +766,11 @@ class FireAspectOverdamageIntegrationTest :
             lateinit var attacker: Player
             lateinit var victim: LivingEntity
             var fakeAttacker: FakePlayer? = null
+            val originalRandomness = ocm.config.get(armourRandomness)
 
             try {
                 runSync {
+                    setArmourRandomness(false)
                     val world = checkNotNull(Bukkit.getWorld("world"))
                     val attackerLocation = Location(world, 0.0, 100.0, 0.0)
                     val victimLocation = Location(world, 1.2, 100.0, 0.0)
@@ -807,6 +818,7 @@ class FireAspectOverdamageIntegrationTest :
                 abs(afterburnAvg - environmentalAvg).shouldBeLessThan(0.25)
             } finally {
                 runSync {
+                    setArmourRandomness(originalRandomness)
                     fakeAttacker?.removePlayer()
                     victim.remove()
                 }
@@ -820,9 +832,11 @@ class FireAspectOverdamageIntegrationTest :
             lateinit var victim: Player
             var fakeAttacker: FakePlayer? = null
             var fakeVictim: FakePlayer? = null
+            val originalRandomness = ocm.config.get(armourRandomness)
 
             try {
                 runSync {
+                    setArmourRandomness(false)
                     val world = checkNotNull(Bukkit.getWorld("world"))
                     val attackerLocation = Location(world, 0.0, 100.0, 0.0)
                     val victimLocation = Location(world, 1.2, 100.0, 0.0)
@@ -871,6 +885,7 @@ class FireAspectOverdamageIntegrationTest :
                 abs(afterburnAvg - environmentalAvg).shouldBeLessThan(0.25)
             } finally {
                 runSync {
+                    setArmourRandomness(originalRandomness)
                     fakeAttacker?.removePlayer()
                     fakeVictim?.removePlayer()
                 }

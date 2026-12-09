@@ -11,10 +11,10 @@ import org.bukkit.event.entity.EntityDamageByEntityEvent
 import java.lang.ref.WeakReference
 import java.util.ArrayDeque
 
-/** Exact-event attribution for synchronous OCM damage. Accessed on the server thread. */
+/** Exact-event attribution within a native damage dispatch. */
 object CombatDamageProvenance {
     private val chips = mutableListOf<WeakReference<EntityDamageByEntityEvent>>()
-    private val attempts = ArrayDeque<RodAttempt>()
+    private val attempts = ThreadLocal<ArrayDeque<RodAttempt>>()
     private val listenerClassName = org.bukkit.plugin.RegisteredListener::class.java.name
 
     // Bukkit dispatches plugin callbacks through this stable boundary. Inspect it only
@@ -35,13 +35,15 @@ object CombatDamageProvenance {
     }
 
     @JvmStatic
-    fun markChip(event: EntityDamageByEntityEvent) {
-        chips.removeAll { it.get() == null }
-        chips.add(WeakReference(event))
-    }
+    fun markChip(event: EntityDamageByEntityEvent) =
+        synchronized(chips) {
+            chips.removeAll { it.get() == null }
+            chips.add(WeakReference(event))
+            Unit
+        }
 
     @JvmStatic
-    fun isChip(event: EntityDamageByEntityEvent): Boolean = chips.any { it.get() === event }
+    fun isChip(event: EntityDamageByEntityEvent): Boolean = synchronized(chips) { chips.any { it.get() === event } }
 
     /** Attribution alone cannot exempt damage subsequently changed by another listener. */
     @JvmStatic
@@ -55,7 +57,10 @@ object CombatDamageProvenance {
         rodder: Player,
         victim: LivingEntity,
         damage: Double,
-    ): RodAttempt = RodAttempt(rodder, victim, damage == 0.0001, dispatchDepth() + 1).also { attempts.push(it) }
+    ): RodAttempt {
+        val stack = attempts.get() ?: ArrayDeque<RodAttempt>().also { attempts.set(it) }
+        return RodAttempt(rodder, victim, damage == 0.0001, dispatchDepth() + 1).also { stack.push(it) }
+    }
 
     @JvmStatic
     fun damageRod(
@@ -74,14 +79,16 @@ object CombatDamageProvenance {
 
     @JvmStatic
     fun endRod(attempt: RodAttempt) {
-        check(attempts.peek() === attempt)
-        attempts.pop()
+        val stack = checkNotNull(attempts.get())
+        check(stack.peek() === attempt)
+        stack.pop()
+        if (stack.isEmpty()) attempts.remove()
     }
 
     /** Claim before the damage pipeline can emit nested plugin events. */
     @JvmStatic
     fun claimRod(event: EntityDamageByEntityEvent) {
-        val attempt = attempts.peek() ?: return
+        val attempt = attempts.get()?.peek() ?: return
         if (attempt.event != null || dispatchDepth() != attempt.expectedDepth ||
             event.entity.uniqueId != attempt.victim.uniqueId ||
             event.damager.uniqueId != attempt.rodder.uniqueId
@@ -93,5 +100,5 @@ object CombatDamageProvenance {
     }
 
     @JvmStatic
-    fun isRod(event: EntityDamageByEntityEvent): Boolean = attempts.any { it.event === event }
+    fun isRod(event: EntityDamageByEntityEvent): Boolean = attempts.get()?.any { it.event === event } == true
 }

@@ -13,10 +13,12 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.ConfigUtils;
 import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.OCMEntityDamageByEntityEvent;
 import kernitus.plugin.OldCombatMechanics.utilities.potions.PotionDurations;
 import kernitus.plugin.OldCombatMechanics.utilities.potions.PotionEffects;
@@ -24,7 +26,6 @@ import kernitus.plugin.OldCombatMechanics.utilities.potions.PotionKey;
 import kernitus.plugin.OldCombatMechanics.utilities.potions.WeaknessCompensation;
 import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
-import org.bukkit.World;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
@@ -64,11 +65,11 @@ public class ModuleOldPotionEffects extends OCMModule {
                   "INSTANT_HEAL",
                   "INSTANT_HEALTH")));
 
-  private Map<PotionKey, PotionDurations> durations;
-  private final Set<String> warnedUnknownPotionTypes = new HashSet<>();
-  private boolean weaknessAmplifierClamped;
+  private volatile Map<PotionKey, PotionDurations> durations;
+  private final Set<String> warnedUnknownPotionTypes = ConcurrentHashMap.newKeySet();
+  private volatile boolean weaknessAmplifierClamped;
   private boolean potionEffectListenerAttempted;
-  private boolean potionEffectListenerBroken;
+  private volatile boolean potionEffectListenerBroken;
   private Listener potionEffectListener;
   private Method potionEffectGetEntity;
   private Method potionEffectGetNewEffect;
@@ -246,9 +247,10 @@ public class ModuleOldPotionEffects extends OCMModule {
   }
 
   private Entity extractEntity(Event event) {
-    if (potionEffectListenerBroken || potionEffectGetEntity == null) return null;
+    final Method accessor = potionEffectGetEntity;
+    if (potionEffectListenerBroken || accessor == null) return null;
     try {
-      return (Entity) potionEffectGetEntity.invoke(event);
+      return (Entity) accessor.invoke(event);
     } catch (ReflectiveOperationException e) {
       potionEffectListenerBroken = true;
       Messenger.warn(
@@ -404,19 +406,11 @@ public class ModuleOldPotionEffects extends OCMModule {
       return;
     }
 
-    for (World world : plugin.getServer().getWorlds()) {
-      for (LivingEntity entity : world.getLivingEntities()) {
-        applyWeaknessCompensation(entity);
-      }
-    }
+    RegionTasks.forEachLivingEntity(plugin, this::applyWeaknessCompensation);
   }
 
   private void removeWeaknessCompensation() {
-    for (World world : plugin.getServer().getWorlds()) {
-      for (LivingEntity entity : world.getLivingEntities()) {
-        WeaknessCompensation.remove(entity);
-      }
-    }
+    RegionTasks.forEachLivingEntity(plugin, WeaknessCompensation::remove);
   }
 
   private void applyWeaknessCompensation(LivingEntity entity) {

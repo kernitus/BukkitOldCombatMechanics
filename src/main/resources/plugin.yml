@@ -8,6 +8,7 @@ authors: [kernitus, Rayzr522]
 description: Reverts to pre-1.9 combat mechanics
 website: https://github.com/kernitus/BukkitOldCombatMechanics
 load: POSTWORLD
+folia-supported: true
 softdepend: [PlaceholderAPI, MythicMobs, packetevents]
 api-version: 1.13
 

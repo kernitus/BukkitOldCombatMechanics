@@ -8,11 +8,13 @@ package kernitus.plugin.OldCombatMechanics.commands;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.logging.Level;
 import kernitus.plugin.OldCombatMechanics.ModuleLoader;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.api.PlayerModesetChangeEvent;
 import kernitus.plugin.OldCombatMechanics.utilities.Config;
 import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerData;
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage;
 import org.bukkit.Bukkit;
@@ -58,8 +60,52 @@ public class OCMCommandHandler implements CommandExecutor {
   }
 
   private void reload(CommandSender sender) {
-    Config.reload();
-    Messenger.sendNoPrefix(sender, "&6&lOldCombatMechanics&e config file reloaded");
+    if (!RegionTasks.isFolia()) {
+      Config.reload();
+      Messenger.sendNoPrefix(sender, "&6&lOldCombatMechanics&e config file reloaded");
+      return;
+    }
+    RegionTasks.globalLater(
+        plugin,
+        () -> {
+          try {
+            Config.reload();
+            reply(
+                sender,
+                () ->
+                    Messenger.sendNoPrefix(
+                        sender, "&6&lOldCombatMechanics&e config file reloaded"));
+          } catch (RuntimeException failure) {
+            plugin.getLogger().log(Level.WARNING, "Could not reload OldCombatMechanics", failure);
+            reply(
+                sender,
+                () ->
+                    Messenger.send(
+                        sender,
+                        "&cCould not reload the config file. See the server log for details."));
+          }
+        },
+        1L);
+  }
+
+  private void reply(CommandSender sender, Runnable message) {
+    if (RegionTasks.isFolia() && sender instanceof Player) {
+      RegionTasks.onEntity(plugin, (Player) sender, message);
+    } else {
+      message.run();
+    }
+  }
+
+  private void invalidPlayer(CommandSender sender) {
+    reply(
+        sender,
+        () ->
+            Messenger.send(
+                sender,
+                Config.getConfig()
+                    .getString(
+                        "mode-messages.invalid-player",
+                        "&4ERROR: &rmode-messages.invalid-player string missing")));
   }
 
   private void mode(CommandSender sender, String[] args) {
@@ -127,37 +173,52 @@ public class OCMCommandHandler implements CommandExecutor {
     }
 
     if (player == null) {
-      Messenger.send(
-          sender,
-          Config.getConfig()
-              .getString(
-                  "mode-messages.invalid-player",
-                  "&4ERROR: &rmode-messages.invalid-player string missing"));
+      invalidPlayer(sender);
       return;
     }
 
+    final Player target = player;
+    if (RegionTasks.isFolia() && !RegionTasks.owns(target)) {
+      // The retired callback runs in a restricted region context, so reply on the next global tick.
+      RegionTasks.later(
+          plugin,
+          target,
+          () -> setMode(sender, target, modesetName),
+          () -> RegionTasks.globalLater(plugin, () -> invalidPlayer(sender), 1L),
+          1L);
+    } else {
+      setMode(sender, target, modesetName);
+    }
+  }
+
+  private void setMode(CommandSender sender, Player player, String modesetName) {
     final UUID worldId = player.getWorld().getUID();
     final Set<String> worldModesets = Config.getAllowedModesets(worldId);
 
     // Empty named world lists are resolved as unrestricted, so all are allowed
     if (!worldModesets.contains(modesetName)) {
-      // Modeset not allowed in current world
-      Messenger.send(
+      reply(
           sender,
-          Config.getConfig()
-              .getString(
-                  "mode-messages.invalid-modeset",
-                  "&4ERROR: &rmode-messages.invalid-modeset string missing"));
+          () ->
+              Messenger.send(
+                  sender,
+                  Config.getConfig()
+                      .getString(
+                          "mode-messages.invalid-modeset",
+                          "&4ERROR: &rmode-messages.invalid-modeset string missing")));
       return;
     }
 
     if (!Config.canUseModeset(player, modesetName)) {
-      Messenger.send(
+      reply(
           sender,
-          Config.getConfig()
-              .getString(
-                  "mode-messages.no-permission-modeset",
-                  "&4ERROR: &rmode-messages.no-permission-modeset string missing"));
+          () ->
+              Messenger.send(
+                  sender,
+                  Config.getConfig()
+                      .getString(
+                          "mode-messages.no-permission-modeset",
+                          "&4ERROR: &rmode-messages.no-permission-modeset string missing")));
       return;
     }
 
@@ -171,12 +232,16 @@ public class OCMCommandHandler implements CommandExecutor {
     PlayerStorage.setPlayerData(player.getUniqueId(), playerData);
     PlayerStorage.scheduleSave();
 
-    Messenger.send(
+    reply(
         sender,
-        Config.getConfig()
-            .getString(
-                "mode-messages.mode-set", "&4ERROR: &rmode-messages.mode-set string missing"),
-        modesetName);
+        () ->
+            Messenger.send(
+                sender,
+                Config.getConfig()
+                    .getString(
+                        "mode-messages.mode-set",
+                        "&4ERROR: &rmode-messages.mode-set string missing"),
+                modesetName));
 
     Bukkit.getPluginManager()
         .callEvent(

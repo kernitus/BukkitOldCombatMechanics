@@ -57,6 +57,7 @@ class ArrowKnockbackFidelityIntegrationTest :
         lateinit var victimFake: FakePlayer
         lateinit var shooter: Player
         lateinit var victim: Player
+        var tickingChunk: AutoCloseable? = null
         val blocks = mutableMapOf<org.bukkit.block.Block, Material>()
         val listeners = mutableListOf<Listener>()
         val arrows = mutableListOf<Projectile>()
@@ -304,6 +305,7 @@ class ArrowKnockbackFidelityIntegrationTest :
             withContext(BukkitMainThreadDispatcher(plugin)) {
                 originalConfig = ocm.config.saveToString()
                 val world = checkNotNull(Bukkit.getWorld("world"))
+                tickingChunk = keepProjectileChunkTicking(world.getChunkAt(0, 0))
                 for (x in -3..8) {
                     for (z in -3..9) {
                         val block = world.getBlockAt(x, 99, z)
@@ -363,6 +365,7 @@ class ArrowKnockbackFidelityIntegrationTest :
                 shooterFake.removePlayer()
                 victimFake.removePlayer()
                 blocks.forEach { (block, material) -> block.type = material }
+                tickingChunk?.close()
                 ocm.config.loadFromString(originalConfig)
                 ocm.saveConfig()
                 Config.reload()

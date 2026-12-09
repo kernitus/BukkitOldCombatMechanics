@@ -8,10 +8,13 @@ package kernitus.plugin.OldCombatMechanics.module;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.api.PlayerModuleOverride;
 import kernitus.plugin.OldCombatMechanics.utilities.Config;
 import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
+import kernitus.plugin.OldCombatMechanics.utilities.storage.ModesetListener;
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerModuleOverrides;
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage;
 import org.bukkit.OfflinePlayer;
@@ -75,12 +78,22 @@ public abstract class OCMModule implements Listener {
 
   /** Whether this module should be enabled for this player given his current modeset */
   public boolean isEnabled(@NotNull HumanEntity humanEntity) {
-    if (humanEntity instanceof OfflinePlayer && !((OfflinePlayer) humanEntity).isOnline()) {
+    final UUID playerId = humanEntity.getUniqueId();
+    final boolean ownsEntity = RegionTasks.owns(humanEntity);
+    if (ownsEntity
+        && humanEntity instanceof OfflinePlayer
+        && !((OfflinePlayer) humanEntity).isOnline()) {
       return false;
     }
 
+    final World trackedWorld =
+        !ownsEntity && humanEntity instanceof Player
+            ? ModesetListener.worldOf((Player) humanEntity)
+            : null;
+    if (!ownsEntity && trackedWorld == null) return false;
+
     final PlayerModuleOverride playerOverride =
-        PlayerModuleOverrides.getOverride(humanEntity, configName);
+        PlayerModuleOverrides.getOverride(playerId, configName);
     if (playerOverride == PlayerModuleOverride.FORCE_ENABLED) {
       return true;
     }
@@ -94,13 +107,14 @@ public abstract class OCMModule implements Listener {
     if (Config.isModuleAlwaysEnabled(configName)) {
       return true;
     }
-    final World world = humanEntity.getWorld();
-    final String modesetName =
-        PlayerStorage.getModesetForWorld(humanEntity.getUniqueId(), world.getUID());
+    final World world = ownsEntity ? humanEntity.getWorld() : trackedWorld;
+    final String modesetName = PlayerStorage.getModesetForWorld(playerId, world.getUID());
 
     if (modesetName == null) {
-      debug("No modeset found!", humanEntity);
-      debug("No modeset found for " + humanEntity.getName());
+      if (ownsEntity) {
+        debug("No modeset found!", humanEntity);
+        debug("No modeset found for " + humanEntity.getName());
+      }
       return isEnabled(world);
     }
 

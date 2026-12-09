@@ -6,7 +6,7 @@
 package kernitus.plugin.OldCombatMechanics.utilities.storage
 
 import kernitus.plugin.OldCombatMechanics.OCMMain
-import org.bukkit.Bukkit
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks
 import org.bukkit.plugin.IllegalPluginAccessException
 import java.util.UUID
 import java.util.logging.Level
@@ -30,7 +30,7 @@ object PlayerStorage {
                 schedule = { save ->
                     try {
                         val task =
-                            Bukkit.getScheduler().runTaskLaterAsynchronously(
+                            RegionTasks.asyncLater(
                                 plugin,
                                 Runnable(save),
                                 SAVE_DELAY_TICKS,

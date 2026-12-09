@@ -7,12 +7,13 @@ package kernitus.plugin.OldCombatMechanics.module;
 
 import com.cryptomorin.xseries.XAttribute;
 import com.cryptomorin.xseries.XEnchantment;
-import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.CompatibilityCapabilities;
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import kernitus.plugin.OldCombatMechanics.utilities.compatibility.MythicMobsKnockbackBridge;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.ArrowKnockbackCompat;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.CombatDamageProvenance;
@@ -39,23 +40,15 @@ import org.bukkit.util.Vector;
 /** Reverts knockback formula to 1.8. Also disables netherite knockback resistance. */
 public class ModulePlayerKnockback extends OCMModule {
 
-  private double knockbackFriction;
-  private double knockbackHorizontal;
-  private double knockbackVertical;
-  private double knockbackVerticalLimit;
-  private double knockbackExtraHorizontal;
-  private double knockbackExtraVertical;
-  private boolean netheriteKnockbackResistance;
+  private volatile KnockbackSettings settings;
 
   // Knockback override for the next PlayerVelocityEvent.
   // Performance/correctness:
-  // - Use a normal HashMap (WeakHashMap can drop entries unpredictably).
   // - Keep entries for at most 1 tick. If PlayerVelocityEvent does not fire, a stale entry must not
   // affect
   //   a later, unrelated velocity event (explosions, plugins, etc.).
-  // - Avoid scheduling one task per hit: we run one shared cleanup task only while there is
-  // anything pending.
-  private final Map<UUID, PendingKnockback> pendingKnockback = new HashMap<>();
+  // Paper uses one shared cleanup task while entries exist. Folia expires each entry on its owner.
+  private final Map<UUID, PendingKnockback> pendingKnockback = new ConcurrentHashMap<>();
   private final MythicMobsKnockbackBridge mythicMobsKnockbackBridge;
   private BukkitTask pendingCleanupTask;
   private long pendingTickCounter;
@@ -73,25 +66,27 @@ public class ModulePlayerKnockback extends OCMModule {
     pendingKnockback.clear();
     stopCleanupTaskIfIdle();
     final Object configuredFriction = module().get("knockback-friction", 2.0);
-    knockbackFriction =
+    double friction =
         configuredFriction instanceof Number
             ? ((Number) configuredFriction).doubleValue()
             : Double.NaN;
-    if (!Double.isFinite(knockbackFriction) || knockbackFriction <= 0) {
+    if (!Double.isFinite(friction) || friction <= 0) {
       plugin
           .getLogger()
           .warning(
               "old-player-knockback.knockback-friction must be a positive finite number; using 2.0.");
-      knockbackFriction = 2.0;
+      friction = 2.0;
     }
-    knockbackHorizontal = module().getDouble("knockback-horizontal", 0.4);
-    knockbackVertical = module().getDouble("knockback-vertical", 0.4);
-    knockbackVerticalLimit = module().getDouble("knockback-vertical-limit", 0.4);
-    knockbackExtraHorizontal = module().getDouble("knockback-extra-horizontal", 0.5);
-    knockbackExtraVertical = module().getDouble("knockback-extra-vertical", 0.1);
-    netheriteKnockbackResistance =
-        module().getBoolean("enable-knockback-resistance", false)
-            && CompatibilityCapabilities.isKnockbackResistanceAvailable();
+    settings =
+        new KnockbackSettings(
+            friction,
+            module().getDouble("knockback-horizontal", 0.4),
+            module().getDouble("knockback-vertical", 0.4),
+            module().getDouble("knockback-vertical-limit", 0.4),
+            module().getDouble("knockback-extra-horizontal", 0.5),
+            module().getDouble("knockback-extra-vertical", 0.1),
+            module().getBoolean("enable-knockback-resistance", false)
+                && CompatibilityCapabilities.isKnockbackResistanceAvailable());
   }
 
   @EventHandler
@@ -131,7 +126,7 @@ public class ModulePlayerKnockback extends OCMModule {
     // Disable netherite kb, the knockback resistance attribute makes the velocity
     // event not be called
     final Entity entity = event.getEntity();
-    if (!(entity instanceof Player) || netheriteKnockbackResistance) return;
+    if (!(entity instanceof Player) || settings.resistance) return;
     final Player damagee = (Player) entity;
     if (!damagee.isOnline()) return;
 
@@ -139,7 +134,7 @@ public class ModulePlayerKnockback extends OCMModule {
     if (event.getCause() == EntityDamageEvent.DamageCause.ENTITY_ATTACK
         && event instanceof EntityDamageByEntityEvent) {
       final Entity damager = ((EntityDamageByEntityEvent) event).getDamager();
-      if (!isEnabled(damager)) return;
+      if (!RegionTasks.owns(damager) || !isEnabled(damager)) return;
     } else {
       if (!isEnabled(damagee)) return;
     }
@@ -158,7 +153,7 @@ public class ModulePlayerKnockback extends OCMModule {
   public void onEntityDamageEntity(EntityDamageByEntityEvent event) {
     if (CombatDamageProvenance.isRod(event)) return;
     final Entity damager = event.getDamager();
-    if (!(damager instanceof LivingEntity)) return;
+    if (!(damager instanceof LivingEntity) || !RegionTasks.owns(damager)) return;
     final LivingEntity attacker = (LivingEntity) damager;
 
     final Entity damagee = event.getEntity();
@@ -188,13 +183,14 @@ public class ModulePlayerKnockback extends OCMModule {
 
     // Get player knockback before any friction is applied
     final Vector playerVelocity = victim.getVelocity();
+    final KnockbackSettings knockback = settings;
 
     // Apply friction, then add base knockback
     playerVelocity.setX(
-        (playerVelocity.getX() / knockbackFriction) - (d0 / magnitude * knockbackHorizontal));
-    playerVelocity.setY((playerVelocity.getY() / knockbackFriction) + knockbackVertical);
+        (playerVelocity.getX() / knockback.friction) - (d0 / magnitude * knockback.horizontal));
+    playerVelocity.setY((playerVelocity.getY() / knockback.friction) + knockback.vertical);
     playerVelocity.setZ(
-        (playerVelocity.getZ() / knockbackFriction) - (d1 / magnitude * knockbackHorizontal));
+        (playerVelocity.getZ() / knockback.friction) - (d1 / magnitude * knockback.horizontal));
 
     // Calculate bonus knockback for sprinting or knockback enchantment levels
     final EntityEquipment equipment = attacker.getEquipment();
@@ -214,23 +210,23 @@ public class ModulePlayerKnockback extends OCMModule {
         bonusKnockback++;
       }
 
-      if (playerVelocity.getY() > knockbackVerticalLimit)
-        playerVelocity.setY(knockbackVerticalLimit);
+      if (playerVelocity.getY() > knockback.verticalLimit)
+        playerVelocity.setY(knockback.verticalLimit);
 
       if (bonusKnockback > 0) { // Apply bonus knockback
         playerVelocity.add(
             new Vector(
                 (-Math.sin(attacker.getLocation().getYaw() * 3.1415927F / 180.0F)
                     * (float) bonusKnockback
-                    * knockbackExtraHorizontal),
-                knockbackExtraVertical,
+                    * knockback.extraHorizontal),
+                knockback.extraVertical,
                 Math.cos(attacker.getLocation().getYaw() * 3.1415927F / 180.0F)
                     * (float) bonusKnockback
-                    * knockbackExtraHorizontal));
+                    * knockback.extraHorizontal));
       }
     }
 
-    if (netheriteKnockbackResistance) {
+    if (knockback.resistance) {
       // Allow netherite to affect the horizontal knockback. Each piece of armour
       // yields 10% resistance
       final AttributeInstance attribute =
@@ -250,10 +246,15 @@ public class ModulePlayerKnockback extends OCMModule {
 
     // Knockback is sent immediately in 1.8+, there is no reason to send packets
     // manually
-    pendingKnockback.put(
-        victimId,
-        new PendingKnockback(playerVelocity, attacker.getUniqueId(), pendingTickCounter + 1));
-    ensureCleanupTaskRunning();
+    final PendingKnockback pending =
+        new PendingKnockback(playerVelocity, attacker.getUniqueId(), pendingTickCounter + 1);
+    pendingKnockback.put(victimId, pending);
+    if (RegionTasks.isFolia()) {
+      final Runnable expire = () -> pendingKnockback.remove(victimId, pending);
+      RegionTasks.later(plugin, victim, expire, expire, 1L);
+    } else {
+      ensureCleanupTaskRunning();
+    }
   }
 
   /** Reconcile a queued melee result with motion added after its final native stage. */
@@ -265,17 +266,18 @@ public class ModulePlayerKnockback extends OCMModule {
 
   /** Independently calculated legacy base; the native arrow retains ownership of Punch. */
   public Vector arrowBase(Player victim, Entity shooter, Vector input) {
+    final KnockbackSettings knockback = settings;
     final Vector direction =
         shooter.getLocation().toVector().subtract(victim.getLocation().toVector()).setY(0);
     if (direction.lengthSquared() < 1.0E-4) return null;
     final Vector result =
         input
             .clone()
-            .multiply(1.0 / knockbackFriction)
-            .subtract(direction.normalize().multiply(knockbackHorizontal));
+            .multiply(1.0 / knockback.friction)
+            .subtract(direction.normalize().multiply(knockback.horizontal));
     result.setY(
-        Math.min(knockbackVerticalLimit, input.getY() / knockbackFriction + knockbackVertical));
-    if (netheriteKnockbackResistance) {
+        Math.min(knockback.verticalLimit, input.getY() / knockback.friction + knockback.vertical));
+    if (knockback.resistance) {
       final AttributeInstance attribute =
           knockbackResistanceAttribute == null
               ? null
@@ -338,6 +340,33 @@ public class ModulePlayerKnockback extends OCMModule {
     if (!pendingKnockback.isEmpty()) return;
     pendingCleanupTask.cancel();
     pendingCleanupTask = null;
+  }
+
+  private static final class KnockbackSettings {
+    private final double friction,
+        horizontal,
+        vertical,
+        verticalLimit,
+        extraHorizontal,
+        extraVertical;
+    private final boolean resistance;
+
+    private KnockbackSettings(
+        double friction,
+        double horizontal,
+        double vertical,
+        double verticalLimit,
+        double extraHorizontal,
+        double extraVertical,
+        boolean resistance) {
+      this.friction = friction;
+      this.horizontal = horizontal;
+      this.vertical = vertical;
+      this.verticalLimit = verticalLimit;
+      this.extraHorizontal = extraHorizontal;
+      this.extraVertical = extraVertical;
+      this.resistance = resistance;
+    }
   }
 
   private static final class PendingKnockback {

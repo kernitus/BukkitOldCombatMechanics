@@ -9,6 +9,7 @@ import java.util.Arrays;
 import java.util.Locale;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
@@ -37,12 +38,7 @@ public class ModuleAttackRange extends OCMModule implements Listener {
   };
 
   private boolean supported;
-  private float minRange;
-  private float maxRange;
-  private float minCreative;
-  private float maxCreative;
-  private float hitboxMargin;
-  private float mobFactor;
+  private volatile AttackRange settings;
 
   private PaperAttackRangeAdapter paperAdapter;
 
@@ -85,15 +81,17 @@ public class ModuleAttackRange extends OCMModule implements Listener {
   public void reload() {
     if (!supported) return;
 
-    minRange = (float) module().getDouble("min-range", 0.0);
-    maxRange = (float) module().getDouble("max-range", 3.0);
-    minCreative = (float) module().getDouble("min-creative-range", 0.0);
-    maxCreative = (float) module().getDouble("max-creative-range", 4.0);
-    hitboxMargin = (float) module().getDouble("hitbox-margin", 0.1);
-    mobFactor = (float) module().getDouble("mob-factor", 1.0);
+    settings =
+        new AttackRange(
+            (float) module().getDouble("min-range", 0.0),
+            (float) module().getDouble("max-range", 3.0),
+            (float) module().getDouble("min-creative-range", 0.0),
+            (float) module().getDouble("max-creative-range", 4.0),
+            (float) module().getDouble("hitbox-margin", 0.1),
+            (float) module().getDouble("mob-factor", 1.0));
 
     // Apply to currently online players so config changes take effect immediately
-    Bukkit.getOnlinePlayers().forEach(this::reconcileInventory);
+    RegionTasks.forEachPlayer(plugin, this::reconcileInventory);
   }
 
   public void onJoin(PlayerJoinEvent event) {
@@ -142,18 +140,19 @@ public class ModuleAttackRange extends OCMModule implements Listener {
   private void reconcileSwapInventory(Player player) {
     if (!supported) return;
 
-    Bukkit.getScheduler()
-        .runTask(
-            plugin,
-            () -> {
-              if (!player.isOnline()) return;
+    RegionTasks.later(
+        plugin,
+        player,
+        () -> {
+          if (!player.isOnline()) return;
 
-              ItemStack mainHand = player.getInventory().getItemInMainHand();
-              ItemStack offHand = player.getInventory().getItemInOffHand();
+          ItemStack mainHand = player.getInventory().getItemInMainHand();
+          ItemStack offHand = player.getInventory().getItemInOffHand();
 
-              clearComponentOverride(offHand);
-              applyToItem(player, mainHand);
-            });
+          clearComponentOverride(offHand);
+          applyToItem(player, mainHand);
+        },
+        1L);
   }
 
   private void applyToHeld(Player player) {
@@ -187,7 +186,39 @@ public class ModuleAttackRange extends OCMModule implements Listener {
   }
 
   private void applyAttackRange(ItemStack item) {
-    paperAdapter.apply(item, minRange, maxRange, minCreative, maxCreative, hitboxMargin, mobFactor);
+    final AttackRange range = settings;
+    paperAdapter.apply(
+        item,
+        range.minRange,
+        range.maxRange,
+        range.minCreative,
+        range.maxCreative,
+        range.hitboxMargin,
+        range.mobFactor);
+  }
+
+  private static final class AttackRange {
+    private final float minRange;
+    private final float maxRange;
+    private final float minCreative;
+    private final float maxCreative;
+    private final float hitboxMargin;
+    private final float mobFactor;
+
+    private AttackRange(
+        float minRange,
+        float maxRange,
+        float minCreative,
+        float maxCreative,
+        float hitboxMargin,
+        float mobFactor) {
+      this.minRange = minRange;
+      this.maxRange = maxRange;
+      this.minCreative = minCreative;
+      this.maxCreative = maxCreative;
+      this.hitboxMargin = hitboxMargin;
+      this.mobFactor = mobFactor;
+    }
   }
 
   private void clearComponentOverride(ItemStack item) {

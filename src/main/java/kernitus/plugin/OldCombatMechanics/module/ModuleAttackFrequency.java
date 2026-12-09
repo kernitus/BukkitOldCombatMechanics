@@ -6,7 +6,7 @@
 package kernitus.plugin.OldCombatMechanics.module;
 
 import kernitus.plugin.OldCombatMechanics.OCMMain;
-import org.bukkit.Bukkit;
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Entity;
@@ -23,7 +23,7 @@ import org.bukkit.event.player.PlayerRespawnEvent;
 public class ModuleAttackFrequency extends OCMModule {
 
   private static final int DEFAULT_DELAY = 20;
-  private static int playerDelay, mobDelay;
+  private volatile int playerDelay, mobDelay;
 
   public ModuleAttackFrequency(OCMMain plugin) {
     super(plugin, "attack-frequency");
@@ -35,20 +35,16 @@ public class ModuleAttackFrequency extends OCMModule {
     playerDelay = module().getInt("playerDelay");
     mobDelay = module().getInt("mobDelay");
 
-    Bukkit.getWorlds()
-        .forEach(
-            world ->
-                world
-                    .getLivingEntities()
-                    .forEach(
-                        livingEntity -> {
-                          if (livingEntity instanceof Player)
-                            livingEntity.setMaximumNoDamageTicks(
-                                isEnabled((Player) livingEntity) ? playerDelay : DEFAULT_DELAY);
-                          else
-                            livingEntity.setMaximumNoDamageTicks(
-                                isEnabled(world) ? mobDelay : DEFAULT_DELAY);
-                        }));
+    RegionTasks.forEachLivingEntity(
+        plugin,
+        entity -> {
+          if (entity instanceof Player) {
+            entity.setMaximumNoDamageTicks(
+                isEnabled((Player) entity) ? playerDelay : DEFAULT_DELAY);
+          } else {
+            entity.setMaximumNoDamageTicks(isEnabled(entity.getWorld()) ? mobDelay : DEFAULT_DELAY);
+          }
+        });
   }
 
   @EventHandler

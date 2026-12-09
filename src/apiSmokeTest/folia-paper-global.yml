@@ -1,0 +1,3 @@
+threaded-regions:
+  # Reserve separate tick threads for the two damage callbacks and the global scheduler.
+  threads: 3

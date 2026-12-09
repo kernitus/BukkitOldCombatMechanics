@@ -12,6 +12,7 @@ import java.util.Random;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.ConfigUtils;
 import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector;
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.SpigotFunctionChooser;
 import org.bukkit.Location;
@@ -20,6 +21,7 @@ import org.bukkit.entity.FishHook;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.player.PlayerFishEvent;
+import org.bukkit.projectiles.ProjectileSource;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.util.Vector;
 
@@ -31,9 +33,10 @@ import org.bukkit.util.Vector;
  */
 public class ModuleFishingRodVelocity extends OCMModule {
 
-  private Random random;
-  private double gravity;
-  private Boolean rewrittenHook;
+  private volatile Random random;
+  private volatile double gravity;
+  private volatile long hookGeneration;
+  private volatile Boolean rewrittenHook;
   private Double legacyGravity;
   private boolean hasDefaultGravityApi = true;
   private boolean legacyTargetResolved;
@@ -64,6 +67,7 @@ public class ModuleFishingRodVelocity extends OCMModule {
   }
 
   private void clearHooks() {
+    hookGeneration++;
     if (gravityTask != null) {
       gravityTask.cancel();
       gravityTask = null;
@@ -81,6 +85,7 @@ public class ModuleFishingRodVelocity extends OCMModule {
         || event.getState() != PlayerFishEvent.State.FISHING) return;
 
     final Location location = event.getPlayer().getLocation();
+    final Random spread = random;
     final double playerYaw = location.getYaw();
     final double playerPitch = location.getPitch();
 
@@ -103,9 +108,9 @@ public class ModuleFishingRodVelocity extends OCMModule {
     velocityY /= vectorLength;
     velocityZ /= vectorLength;
 
-    velocityX += random.nextGaussian() * 0.007499999832361937D;
-    velocityY += random.nextGaussian() * 0.007499999832361937D;
-    velocityZ += random.nextGaussian() * 0.007499999832361937D;
+    velocityX += spread.nextGaussian() * 0.007499999832361937D;
+    velocityY += spread.nextGaussian() * 0.007499999832361937D;
+    velocityZ += spread.nextGaussian() * 0.007499999832361937D;
 
     velocityX *= oldVelocityMultiplier;
     velocityY *= oldVelocityMultiplier;
@@ -114,6 +119,22 @@ public class ModuleFishingRodVelocity extends OCMModule {
     fishHook.setVelocity(new Vector(velocityX, velocityY, velocityZ));
 
     if (Math.abs(gravity - nativeGravity(fishHook)) < 1e-8) return;
+
+    if (RegionTasks.isFolia()) {
+      final long generation = hookGeneration;
+      final int[] previousAge = {fishHook.getTicksLived()};
+      RegionTasks.repeatWhile(
+          plugin,
+          fishHook,
+          () -> {
+            if (generation != hookGeneration || !canAdjustGravity(fishHook)) return false;
+            previousAge[0] = adjustGravity(fishHook, previousAge[0]);
+            return true;
+          },
+          1L,
+          1L);
+      return;
+    }
 
     // Adjust gravity on every tick unless it's in water.
     // Performance: on 1.14+ this used to schedule one repeating task per cast/hook. When players
@@ -146,32 +167,12 @@ public class ModuleFishingRodVelocity extends OCMModule {
             while (it.hasNext()) {
               final Map.Entry<FishHook, Integer> entry = it.next();
               final FishHook hook = entry.getKey();
-              if (!hook.isValid()
-                  || hook.isOnGround()
-                  || !usesGravity(hook)
-                  || !(hook.getShooter() instanceof Player)
-                  || !isEnabled((Player) hook.getShooter())
-                  || isHooked(hook)) {
+              if (!canAdjustGravity(hook)) {
                 it.remove();
                 continue;
               }
 
-              if (hook.getTicksLived() == entry.getValue()) continue;
-              entry.setValue(hook.getTicksLived());
-
-              // We check both conditions as sometimes it's underwater but in seagrass, or when
-              // bobbing not underwater but the material is water
-              if (!isInWater(hook)) {
-                final Vector fVelocity = hook.getVelocity();
-                // Rewritten hooks subtract gravity, move, then apply 0.92 drag: correct the
-                // upcoming tick.
-                // Legacy hooks move, subtract gravity, then drag: replace the previous tick's
-                // dragged gravity.
-                final double correction =
-                    (gravity - nativeGravity(hook)) * (isRewrittenHook(hook) ? 1.0 : 0.92);
-                fVelocity.setY(fVelocity.getY() - correction);
-                hook.setVelocity(fVelocity);
-              }
+              entry.setValue(adjustGravity(hook, entry.getValue()));
             }
 
             if (activeHooks.isEmpty()) {
@@ -181,6 +182,28 @@ public class ModuleFishingRodVelocity extends OCMModule {
           }
         };
     gravityTask.runTaskTimer(plugin, 1, 1);
+  }
+
+  private boolean canAdjustGravity(FishHook hook) {
+    if (!hook.isValid() || hook.isOnGround() || !usesGravity(hook)) return false;
+    final ProjectileSource shooter = hook.getShooter();
+    return shooter instanceof Player
+        && RegionTasks.owns((Player) shooter)
+        && isEnabled((Player) shooter)
+        && !isHooked(hook);
+  }
+
+  private int adjustGravity(FishHook hook, int previousAge) {
+    final int age = hook.getTicksLived();
+    if (age != previousAge && !isInWater(hook)) {
+      final Vector velocity = hook.getVelocity();
+      // Rewritten hooks subtract gravity, move, then apply 0.92 drag. Legacy hooks move first.
+      final double correction =
+          (gravity - nativeGravity(hook)) * (isRewrittenHook(hook) ? 1.0 : 0.92);
+      velocity.setY(velocity.getY() - correction);
+      hook.setVelocity(velocity);
+    }
+    return age;
   }
 
   private double nativeGravity(FishHook hook) {

@@ -20,8 +20,8 @@ import org.bukkit.inventory.ItemStack;
 /** Makes the specified materials uncraftable. */
 public class ModuleDisableCrafting extends OCMModule {
 
-  private List<Material> denied;
-  private String message;
+  private volatile List<Material> denied;
+  private volatile String message;
 
   public ModuleDisableCrafting(OCMMain plugin) {
     super(plugin, "disable-crafting");

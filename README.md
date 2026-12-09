@@ -25,7 +25,7 @@ Fine‑tune Minecraft combat, movement, and item balance without breaking your s
 **Quick start** ⚡
 1. Drop the jar into `plugins/` (Paper or a compatible fork, Minecraft 1.9+).
 2. Restart and edit `config.yml` to pick your modules and modesets.
-3. Use `/ocm reload` to apply changes instantly.
+3. Use `/ocm reload` to apply changes.
 4. Hand players `/ocm modeset <name>` to let them choose their ruleset.
 
 <p align="center">
@@ -107,7 +107,9 @@ Features are grouped in `module`s as listed below, and can be individually confi
 - **Burn delay:** adjust fire tick delay
 
 ## 🔌 Compatibility & Testing
-- Version 2.8.0 onwards requires Paper or a compatible fork such as Purpur, with the required Paper capabilities. Plain Spigot and CraftBukkit are rejected before configuration or combat modules initialise. Folia support is not claimed.
+- Version 2.8.0 onwards requires Paper or a compatible fork such as Purpur, with the required Paper capabilities. Plain Spigot and CraftBukkit are rejected before configuration or combat modules initialise.
+- Folia has been tested on Minecraft 1.21.11 and 26.3. Use `/ocm reload` to change settings or stop the server normally to remove OCM. A plugin manager that disables OCM while other regions are ticking cannot restore every online player’s inventory and attributes.
+- Folia keeps native arrow knockback, including Punch, when the shooter is outside the victim’s region. With a custom chorus-fruit distance, OCM cancels the original chorus teleport, checks candidate blocks in their owning regions and requests a plugin teleport. Players can keep walking during the search. An intervening teleport discards the pending destination. The default distance of eight blocks uses the normal server teleport.
 - The supported Minecraft range remains 1.9 to latest. Paper 1.9.4 represents the 1.9 family in validation. Targeted checks include Paper 1.9.4, 1.12, 1.19.2, 1.21.11 and 26.3.
 - Version 2.8.0 was the first stable release requiring Paper. Version 2.7.0 is the last release advertising Spigot support.
 - Plugin classes retain Java 8 bytecode. Run the Java version required by your chosen server; modern Paper requires a newer JVM. Building OCM requires JDK 25, independently of the server JVM.

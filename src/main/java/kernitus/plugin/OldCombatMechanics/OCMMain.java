@@ -31,6 +31,7 @@ import kernitus.plugin.OldCombatMechanics.utilities.Config;
 import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
 import kernitus.plugin.OldCombatMechanics.utilities.PacketSupport;
 import kernitus.plugin.OldCombatMechanics.utilities.PaperPlatform;
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.AttackCooldownTracker;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.EntityDamageByEntityListener;
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector;
@@ -200,32 +201,31 @@ public class OCMMain extends JavaPlugin {
             .filter(registeredListener -> registeredListener.getPlugin().equals(this))
             .collect(Collectors.toList());
 
-    Bukkit.getOnlinePlayers()
-        .forEach(
-            player -> {
-              final PlayerJoinEvent event = new PlayerJoinEvent(player, "");
+    RegionTasks.forEachPlayer(
+        this,
+        player -> {
+          final PlayerJoinEvent event = new PlayerJoinEvent(player, "");
 
-              // Trick all the modules into thinking the player just joined in case the plugin
-              // was loaded with Plugman.
-              // This way attack speeds, item modifications, etc. will be applied immediately
-              // instead of after a re-log.
-              joinListeners.forEach(
-                  registeredListener -> {
-                    try {
-                      registeredListener.callEvent(event);
-                    } catch (EventException e) {
-                      e.printStackTrace();
-                    }
-                  });
-            });
+          // Trick all the modules into thinking the player just joined in case the plugin
+          // was loaded with Plugman.
+          // This way attack speeds, item modifications, etc. will be applied immediately
+          // instead of after a re-log.
+          joinListeners.forEach(
+              registeredListener -> {
+                try {
+                  registeredListener.callEvent(event);
+                } catch (EventException e) {
+                  e.printStackTrace();
+                }
+              });
+        });
 
     // Logging to console the enabling of OCM
     final PluginDescriptionFile pdfFile = this.getDescription();
     logger.info(pdfFile.getName() + " v" + getDisplayVersion() + " has been enabled");
 
     if (Config.moduleEnabled("update-checker"))
-      Bukkit.getScheduler()
-          .runTaskLaterAsynchronously(this, () -> new UpdateChecker(this).performUpdate(), 20L);
+      RegionTasks.asyncLater(this, () -> new UpdateChecker(this).performUpdate(), 20L);
 
     metrics.addCustomChart(
         new SimplePie(
@@ -264,7 +264,14 @@ public class OCMMain extends JavaPlugin {
     // was unloaded with Plugman.
     // This way attack speeds, item modifications, etc. will be restored immediately
     // instead of after a disconnect.
-    Bukkit.getOnlinePlayers()
+    Bukkit.getOnlinePlayers().stream()
+        .filter(
+            player -> {
+              if (!RegionTasks.isFolia() || RegionTasks.owns(player)) return true;
+              logger.warning(
+                  "Cannot restore online player state outside its owning Folia region during plugin disable.");
+              return false;
+            })
         .forEach(
             player -> {
               final PlayerQuitEvent event = new PlayerQuitEvent(player, "");

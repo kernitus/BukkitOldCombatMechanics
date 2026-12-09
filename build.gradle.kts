@@ -921,6 +921,95 @@ tasks.register("platformTest") {
     finalizedBy(platformCheck)
 }
 
+val foliaVersion = providers.gradleProperty("foliaTestVersion").getOrElse("26.3")
+val foliaRunName = providers.gradleProperty("foliaTestRunName").getOrElse(foliaVersion)
+val foliaRunDir = file("run/folia-$foliaRunName")
+val foliaResult = foliaRunDir.resolve("plugins/OldCombatMechanicsFoliaObserver/test-results.txt")
+val foliaObserverJar =
+    tasks.register<Jar>("foliaObserverJar") {
+        archiveClassifier.set("folia-observer")
+        dependsOn("apiSmokeTestClasses")
+        from(sourceSets["apiSmokeTest"].output) { include("**/FoliaObserver*.class") }
+        from("src/apiSmokeTest/folia-plugin.yml") { rename { "plugin.yml" } }
+    }
+val foliaProperties =
+    tasks.register<WriteProperties>("writeFoliaTestProperties") {
+        destinationFile.set(foliaRunDir.resolve("server.properties"))
+        property("online-mode", false)
+        property("enforce-secure-profile", false)
+        property("white-list", false)
+        property("server-ip", "127.0.0.1")
+        property("server-port", providers.gradleProperty("foliaTestServerPort").getOrElse("25576"))
+        property("view-distance", 3)
+        property("simulation-distance", 3)
+        property("pause-when-empty-seconds", -1)
+        property("level-type", "minecraft:flat")
+        property(
+            "generator-settings",
+            """{"biome":"minecraft:plains","layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:grass_block","height":1}]}""",
+        )
+        property("generate-structures", false)
+        property("spawn-protection", 0)
+    }
+val foliaThreadConfiguration =
+    tasks.register<Copy>("writeFoliaTestThreadConfiguration") {
+        from("src/apiSmokeTest/folia-paper-global.yml")
+        into(foliaRunDir.resolve("config"))
+        rename { "paper-global.yml" }
+    }
+val foliaPluginFiles = foliaRunDir.resolve("observer-jars")
+val stageFoliaTestPlugins =
+    tasks.register<Sync>("stageFoliaTestPlugins") {
+        from(shadowJarTask.flatMap { it.archiveFile }, foliaObserverJar.flatMap { it.archiveFile })
+        providers.gradleProperty("foliaTestPacketEventsJar").orNull?.let { from(file(it)) }
+        into(foliaPluginFiles)
+    }
+val foliaRun =
+    tasks.register<RunServer>("runFoliaTestServer") {
+        dependsOn(foliaProperties, foliaThreadConfiguration, stageFoliaTestPlugins)
+        runDirectory.set(foliaRunDir)
+        minecraftVersion(foliaVersion)
+        val foliaJar = providers.gradleProperty("foliaTestServerJar").map { file(it) }
+        foliaJar.orNull?.let { serverJar(it) }
+        javaLauncher.set(
+            javaToolchains.launcherFor {
+                languageVersion.set(JavaLanguageVersion.of(requiredJavaVersion(foliaVersion)))
+            },
+        )
+        val withPlayers = providers.gradleProperty("foliaTestWithPlayers").getOrElse("false")
+        jvmArgs("-Dcom.mojang.eula.agree=true", "-Docm.folia.testPlayers=$withPlayers")
+        // A server loads classes lazily while other Gradle invocations may replace build outputs.
+        pluginJars.from(fileTree(foliaPluginFiles) { include("*.jar") })
+        doFirst {
+            if (!foliaJar.isPresent) throw GradleException("Set -PfoliaTestServerJar to an official Folia server JAR.")
+            foliaResult.delete()
+            foliaRunDir.resolve("eula.txt").writeText("eula=true\n")
+            val log =
+                layout.buildDirectory
+                    .file("integration-test-logs/folia-$foliaRunName.log")
+                    .get()
+                    .asFile
+            log.parentFile.mkdirs()
+            standardOutput = log.outputStream()
+            errorOutput = standardOutput
+        }
+        doLast { (standardOutput as? Closeable)?.close() }
+    }
+val foliaCheck =
+    tasks.register("checkFoliaTestResults") {
+        doLast {
+            val result = if (foliaResult.isFile) foliaResult.readText().trim() else "MISSING"
+            logger.lifecycle("Folia $foliaVersion: $result")
+            if (!result.startsWith("PASS\n")) throw GradleException("Folia compatibility test failed: $result")
+        }
+    }
+tasks.register("foliaTest") {
+    group = "verification"
+    description = "Checks combat and lifecycle on a live Folia server."
+    dependsOn(foliaRun)
+    finalizedBy(foliaCheck)
+}
+
 val apiSmokeTestSuffix = versionTaskSuffix(apiSmokeTestMinecraftVersion)
 val apiSmokeRunDir = file("run/api-smoke-$apiSmokeTestMinecraftVersion")
 val apiSmokeResultFile = apiSmokeRunDir.resolve("plugins/OldCombatMechanicsApiSmokeTest/test-results.txt")

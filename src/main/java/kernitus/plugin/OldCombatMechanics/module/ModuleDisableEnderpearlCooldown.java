@@ -10,6 +10,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.time.Clock;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector;
@@ -38,16 +39,30 @@ public class ModuleDisableEnderpearlCooldown extends OCMModule {
    * Contains players that threw an ender pearl. As the handler calls launchProjectile, which also
    * calls ProjectileLaunchEvent, we need to ignore that event call.
    */
-  private final Set<UUID> ignoredPlayers = new HashSet<>();
+  private final Set<UUID> ignoredPlayers = ConcurrentHashMap.newKeySet();
 
   private final boolean nativeCooldownHook;
   private final boolean earlyNativeConsumption;
   private final EarlyCooldown earlyCooldown;
   private boolean earlyCooldownWarning;
   private Clock clock = Clock.systemUTC();
-  private Map<UUID, Long> lastLaunched;
-  private int cooldown;
-  private String message;
+  private volatile Cooldown settings;
+
+  private static final class Cooldown {
+    final int seconds;
+    final String message;
+    final Map<UUID, Long> lastLaunched;
+
+    Cooldown(int seconds, String message, Cooldown previous) {
+      this.seconds = seconds;
+      this.message = message;
+      lastLaunched =
+          previous != null && previous.seconds > 0 && seconds > 0
+              ? previous.lastLaunched
+              : new ConcurrentHashMap<>();
+    }
+  }
+
   private static ModuleDisableEnderpearlCooldown INSTANCE;
 
   public ModuleDisableEnderpearlCooldown(OCMMain plugin) {
@@ -60,15 +75,11 @@ public class ModuleDisableEnderpearlCooldown extends OCMModule {
   }
 
   public void reload() {
-    cooldown = module().getInt("cooldown");
-    if (cooldown > 0) {
-      // Performance/correctness:
-      // - Use a normal HashMap; WeakHashMap<UUID, ...> can drop entries unpredictably.
-      // - Avoid a recurring cleanup task: expired entries are dropped lazily during checks.
-      if (lastLaunched == null) lastLaunched = new HashMap<>();
-    } else lastLaunched = null;
-
-    message = module().getBoolean("showMessage") ? module().getString("message") : null;
+    settings =
+        new Cooldown(
+            module().getInt("cooldown"),
+            module().getBoolean("showMessage") ? module().getString("message") : null,
+            settings);
   }
 
   public static ModuleDisableEnderpearlCooldown getInstance() {
@@ -188,32 +199,34 @@ public class ModuleDisableEnderpearlCooldown extends OCMModule {
 
   @EventHandler(priority = EventPriority.HIGHEST)
   public void onEarlyPearlUse(PlayerInteractEvent event) {
+    final Cooldown current = settings;
     if (earlyCooldown == null
-        || lastLaunched == null
+        || current.seconds <= 0
         || event.useItemInHand() == Event.Result.DENY
         || (event.getAction() != Action.RIGHT_CLICK_AIR
             && event.getAction() != Action.RIGHT_CLICK_BLOCK)
         || event.getMaterial() != Material.ENDER_PEARL
         || !isEnabled(event.getPlayer())) return;
-    long remaining = getEnderpearlCooldown(event.getPlayer().getUniqueId());
+    long remaining = getRemaining(current, event.getPlayer().getUniqueId());
     if (remaining > 0) {
       event.setUseItemInHand(Event.Result.DENY);
-      if (message != null) Messenger.send(event.getPlayer(), message, remaining);
+      if (current.message != null) Messenger.send(event.getPlayer(), current.message, remaining);
     }
   }
 
   @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
   public void onPlayerShoot(ProjectileLaunchEvent e) {
+    final Cooldown current = settings;
     if (earlyNativeConsumption) return;
     final Player player = getEnabledPearlShooter(e.getEntity());
     if (player == null) return;
     final UUID uuid = player.getUniqueId();
     if (ignoredPlayers.contains(uuid)) return;
 
-    final long remaining = getEnderpearlCooldown(uuid);
+    final long remaining = getRemaining(current, uuid);
     if (remaining > 0) {
       e.setCancelled(true);
-      if (message != null) Messenger.send(player, message, remaining);
+      if (current.message != null) Messenger.send(player, current.message, remaining);
       return;
     }
 
@@ -221,12 +234,13 @@ public class ModuleDisableEnderpearlCooldown extends OCMModule {
 
     // On older servers the cooldown cannot be vetoed independently of the launch.
     e.setCancelled(true);
-    replaceLegacyPearl(player, uuid);
+    replaceLegacyPearl(player, uuid, current);
   }
 
   @EventHandler(priority = EventPriority.MONITOR)
   public void onPearlAccepted(ProjectileLaunchEvent e) {
-    if (earlyCooldown == null && (!nativeCooldownHook || lastLaunched == null || e.isCancelled()))
+    final Cooldown current = settings;
+    if (earlyCooldown == null && (!nativeCooldownHook || current.seconds <= 0 || e.isCancelled()))
       return;
     final Player player = getEnabledPearlShooter(e.getEntity());
     if (player == null) return;
@@ -242,8 +256,8 @@ public class ModuleDisableEnderpearlCooldown extends OCMModule {
         }
       }
     }
-    if (!e.isCancelled() && lastLaunched != null)
-      lastLaunched.put(player.getUniqueId(), clock.instant().getEpochSecond());
+    if (!e.isCancelled() && current.seconds > 0)
+      current.lastLaunched.put(player.getUniqueId(), clock.instant().getEpochSecond());
   }
 
   private Player getEnabledPearlShooter(Projectile projectile) {
@@ -252,7 +266,7 @@ public class ModuleDisableEnderpearlCooldown extends OCMModule {
     return shooter instanceof Player && isEnabled((Player) shooter) ? (Player) shooter : null;
   }
 
-  private void replaceLegacyPearl(Player player, UUID uuid) {
+  private void replaceLegacyPearl(Player player, UUID uuid, Cooldown current) {
     final boolean creative = player.getGameMode() == GameMode.CREATIVE;
     final PlayerInventory inventory = player.getInventory();
     final ItemStack mainHand = inventory.getItemInMainHand();
@@ -261,7 +275,7 @@ public class ModuleDisableEnderpearlCooldown extends OCMModule {
         isEnderPearl(mainHand) ? mainHand : isEnderPearl(offHand) ? offHand : null;
     if (!creative && item == null) return;
 
-    if (lastLaunched != null) lastLaunched.put(uuid, clock.instant().getEpochSecond());
+    if (current.seconds > 0) current.lastLaunched.put(uuid, clock.instant().getEpochSecond());
     ignoredPlayers.add(uuid);
     try {
       player.launchProjectile(EnderPearl.class, player.getEyeLocation().getDirection().multiply(2));
@@ -277,7 +291,7 @@ public class ModuleDisableEnderpearlCooldown extends OCMModule {
 
   @EventHandler
   public void onPlayerQuit(PlayerQuitEvent e) {
-    if (lastLaunched != null) lastLaunched.remove(e.getPlayer().getUniqueId());
+    settings.lastLaunched.remove(e.getPlayer().getUniqueId());
   }
 
   /**
@@ -287,18 +301,15 @@ public class ModuleDisableEnderpearlCooldown extends OCMModule {
    * @return The remaining cooldown time in seconds, or 0 if there is no cooldown or it has expired.
    */
   public long getEnderpearlCooldown(UUID playerUUID) {
-    if (lastLaunched != null && lastLaunched.containsKey(playerUUID)) {
-      final long currentTime = clock.instant().getEpochSecond();
-      final long lastLaunchTime = lastLaunched.get(playerUUID); // Last launch time in seconds
-      final long elapsedSeconds = currentTime - lastLaunchTime;
-      final long cooldownRemaining = cooldown - elapsedSeconds;
-      if (cooldownRemaining <= 0) {
-        // Lazy expiry cleanup: if the cooldown has elapsed, drop the entry.
-        lastLaunched.remove(playerUUID);
-        return 0;
-      }
-      return Math.max(cooldownRemaining, 0); // Return the remaining cooldown or 0 if it has expired
-    }
+    return getRemaining(settings, playerUUID);
+  }
+
+  private long getRemaining(Cooldown current, UUID playerUUID) {
+    final Long lastLaunch = current.lastLaunched.get(playerUUID);
+    if (lastLaunch == null) return 0;
+    final long remaining = current.seconds - (clock.instant().getEpochSecond() - lastLaunch);
+    if (remaining > 0) return remaining;
+    current.lastLaunched.remove(playerUUID, lastLaunch);
     return 0;
   }
 }

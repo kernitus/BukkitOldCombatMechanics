@@ -185,6 +185,16 @@ class ProjectileLaunchFidelityIntegrationTest :
                         .newInstance(),
                 )
             }
+            // End the previous client tick before sending another position on the same connection.
+            connection.javaClass.methods.firstOrNull { it.name == "handleClientTickEnd" }?.let { tickEnd ->
+                tickEnd.invoke(
+                    connection,
+                    tickEnd.parameterTypes
+                        .single()
+                        .getField("INSTANCE")
+                        .get(null),
+                )
+            }
             val teleport =
                 connection.javaClass
                     .getDeclaredField(if (mapped) "awaitingTeleport" else "D")
@@ -197,7 +207,22 @@ class ProjectileLaunchFidelityIntegrationTest :
                     "net.minecraft.network.protocol.game." +
                         if (mapped) "ServerboundAcceptTeleportationPacket" else "PacketPlayInTeleportAccept",
                 )
-            val ack = ackType.getConstructor(Int::class.javaPrimitiveType).newInstance(teleport)
+            val ack =
+                try {
+                    ackType.getConstructor(Int::class.javaPrimitiveType).newInstance(teleport)
+                } catch (_: NoSuchMethodException) {
+                    // Newer clients acknowledge the resulting coordinates and rotation as well.
+                    val location = player.location
+                    ackType
+                        .getConstructor(
+                            Int::class.javaPrimitiveType,
+                            Double::class.javaPrimitiveType,
+                            Double::class.javaPrimitiveType,
+                            Double::class.javaPrimitiveType,
+                            Float::class.javaPrimitiveType,
+                            Float::class.javaPrimitiveType,
+                        ).newInstance(teleport, location.x, location.y, location.z, location.yaw, location.pitch)
+                }
             connection.javaClass.methods
                 .single {
                     it.parameterTypes.contentEquals(

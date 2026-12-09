@@ -90,6 +90,11 @@ class OldPotionThrowingIntegrationTest :
         lateinit var fake: FakePlayer
         lateinit var player: Player
         extensions(MainThreadDispatcherExtension(testPlugin))
+        lateinit var tickingChunk: AutoCloseable
+        beforeTest {
+            tickingChunk = keepProjectileChunkTicking(checkNotNull(Bukkit.getWorld("world")).getChunkAt(0, 0))
+        }
+        afterTest { tickingChunk.close() }
         beforeTest {
             saved =
                 ocm.config

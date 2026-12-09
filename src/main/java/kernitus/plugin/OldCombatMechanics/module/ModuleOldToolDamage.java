@@ -9,9 +9,13 @@ import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.DamageUtils;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.NewWeaponDamage;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.OCMEntityDamageByEntityEvent;
@@ -36,10 +40,10 @@ public class ModuleOldToolDamage extends OCMModule {
   private static final String[] WEAPONS = {"sword", "axe", "pickaxe", "spade", "shovel", "hoe"};
   private static final Class<?> TRIDENT_CLASS;
   private static final boolean HAS_TRIDENT;
-  private boolean oldSharpness;
-  private boolean tooltipEnabled;
-  private boolean nativeAttributeTooltip;
-  private String tooltipPrefix;
+  private volatile boolean oldSharpness;
+  private volatile boolean tooltipEnabled;
+  private volatile boolean nativeAttributeTooltip;
+  private volatile String tooltipPrefix;
   private final TooltipListener tooltipListener;
 
   static {
@@ -74,7 +78,7 @@ public class ModuleOldToolDamage extends OCMModule {
     }
 
     // Update online players so config changes take effect immediately
-    Bukkit.getOnlinePlayers().forEach(tooltipListener::applyToHeld);
+    RegionTasks.forEachPlayer(plugin, tooltipListener::applyToHeld);
   }
 
   @Override
@@ -302,26 +306,29 @@ public class ModuleOldToolDamage extends OCMModule {
       defer(event.getPlayer());
     }
 
-    private final java.util.Map<java.util.UUID, org.bukkit.scheduler.BukkitTask> pending =
-        new java.util.HashMap<>();
+    private final Map<UUID, RegionTasks.Task> pending = new ConcurrentHashMap<>();
 
     private void defer(Player player) {
-      if (pending.containsKey(player.getUniqueId())) return;
-      pending.put(
-          player.getUniqueId(),
-          Bukkit.getScheduler()
-              .runTask(
+      final UUID id = player.getUniqueId();
+      pending.computeIfAbsent(
+          id,
+          ignored ->
+              RegionTasks.later(
                   plugin,
+                  player,
                   () -> {
-                    pending.remove(player.getUniqueId());
+                    pending.remove(id);
                     if (player.isOnline()) applyToHeld(player);
-                  }));
+                  },
+                  1L));
     }
 
     void shutdown() {
-      pending.values().forEach(org.bukkit.scheduler.BukkitTask::cancel);
+      pending.values().forEach(RegionTasks.Task::cancel);
       pending.clear();
-      Bukkit.getOnlinePlayers().forEach(this::cleanInventory);
+      Bukkit.getOnlinePlayers().stream()
+          .filter(player -> !RegionTasks.isFolia() || RegionTasks.owns(player))
+          .forEach(this::cleanInventory);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -336,6 +343,8 @@ public class ModuleOldToolDamage extends OCMModule {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(org.bukkit.event.player.PlayerQuitEvent event) {
+      RegionTasks.Task task = pending.remove(event.getPlayer().getUniqueId());
+      if (task != null) task.cancel();
       cleanInventory(event.getPlayer());
     }
 

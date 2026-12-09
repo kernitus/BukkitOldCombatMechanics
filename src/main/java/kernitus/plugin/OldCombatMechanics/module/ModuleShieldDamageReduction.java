@@ -6,9 +6,12 @@
 package kernitus.plugin.OldCombatMechanics.module;
 
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.BlockingDamageRecalculation;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.CombatDamageProvenance;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.DamageTypeTags;
@@ -28,23 +31,18 @@ import org.bukkit.scheduler.BukkitTask;
 /** Allows customising the shield damage reduction percentages. */
 public class ModuleShieldDamageReduction extends OCMModule {
 
-  private int genericDamageReductionAmount,
-      genericDamageReductionPercentage,
-      projectileDamageReductionAmount,
-      projectileDamageReductionPercentage;
+  private volatile Reduction generalReduction;
+  private volatile Reduction projectileReduction;
 
   // When a hit is fully blocked (0 final damage), vanilla can still damage armour durability.
   // We cancel that armour durability for one tick only (just long enough for PlayerItemDamageEvent
   // to fire).
   //
-  // Performance/correctness:
-  // - Use a normal HashMap (WeakHashMap<UUID, ...> can drop entries unpredictably).
-  // - Avoid scheduling one task per fully-blocked hit: keep a shared cleanup task that runs only
-  // while entries exist.
-  private final Map<UUID, FullyBlockedArmour> fullyBlocked = new HashMap<>();
+  // Paper uses one shared cleanup task while entries exist. Folia expires each entry on its owner.
+  private final Map<UUID, FullyBlockedArmour> fullyBlocked = new ConcurrentHashMap<>();
   private BukkitTask fullyBlockedCleanupTask;
   private long fullyBlockedTickCounter;
-  private boolean warnedRecalculationUnavailable;
+  private final AtomicBoolean warnedRecalculationUnavailable = new AtomicBoolean();
 
   public ModuleShieldDamageReduction(OCMMain plugin) {
     super(plugin, "shield-damage-reduction");
@@ -53,11 +51,14 @@ public class ModuleShieldDamageReduction extends OCMModule {
 
   @Override
   public void reload() {
-    genericDamageReductionAmount = module().getInt("generalDamageReductionAmount", 1);
-    genericDamageReductionPercentage = module().getInt("generalDamageReductionPercentage", 50);
-    projectileDamageReductionAmount = module().getInt("projectileDamageReductionAmount", 1);
-    projectileDamageReductionPercentage =
-        module().getInt("projectileDamageReductionPercentage", 50);
+    generalReduction =
+        new Reduction(
+            module().getInt("generalDamageReductionAmount", 1),
+            module().getInt("generalDamageReductionPercentage", 50));
+    projectileReduction =
+        new Reduction(
+            module().getInt("projectileDamageReductionAmount", 1),
+            module().getInt("projectileDamageReductionPercentage", 50));
   }
 
   @EventHandler(priority = EventPriority.LOWEST)
@@ -119,8 +120,7 @@ public class ModuleShieldDamageReduction extends OCMModule {
                 DamageTypeTags.from(e)
                     .matches("is_projectile", e.getCause() == DamageCause.PROJECTILE));
     if (!BlockingDamageRecalculation.replaceBlocking(e, -damageReduction)) {
-      if (!warnedRecalculationUnavailable) {
-        warnedRecalculationUnavailable = true;
+      if (warnedRecalculationUnavailable.compareAndSet(false, true)) {
         Messenger.warn(
             "Shield damage reduction could not recalculate this server's defences; retaining the original block");
       }
@@ -138,8 +138,14 @@ public class ModuleShieldDamageReduction extends OCMModule {
           Arrays.stream(player.getInventory().getArmorContents())
               .filter(Objects::nonNull)
               .collect(Collectors.toList());
-      fullyBlocked.put(uuid, new FullyBlockedArmour(armour, fullyBlockedTickCounter + 1L));
-      ensureFullyBlockedCleanupTaskRunning();
+      final FullyBlockedArmour data = new FullyBlockedArmour(armour, fullyBlockedTickCounter + 1L);
+      fullyBlocked.put(uuid, data);
+      if (RegionTasks.isFolia()) {
+        final Runnable expire = () -> fullyBlocked.remove(uuid, data);
+        RegionTasks.later(plugin, player, expire, expire, 1L);
+      } else {
+        ensureFullyBlockedCleanupTaskRunning();
+      }
     }
   }
 
@@ -196,22 +202,19 @@ public class ModuleShieldDamageReduction extends OCMModule {
 
   private double getDamageReduction(double damage, boolean projectile) {
     if (damage <= 0) return 0;
-    // 1.8 NMS code, where f is damage done, to calculate new damage.
-    // f = (1.0F + f) * 0.5F;
-
-    // We subtract, to calculate damage reduction instead of new damage
-    double reduction =
-        damage - (projectile ? projectileDamageReductionAmount : genericDamageReductionAmount);
-
-    // Reduce to percentage
-    reduction *=
-        (projectile ? projectileDamageReductionPercentage : genericDamageReductionPercentage)
-            / 100.0;
-
     // EntityPlayer.damageEntity in MCP 1.8.9 applies (damage + 1) / 2 to positive hits.
     // The resulting reduction is signed: small positive hits become larger.
+    final Reduction reduction = projectile ? projectileReduction : generalReduction;
+    return (damage - reduction.amount) * (reduction.percentage / 100.0);
+  }
 
-    return reduction;
+  private static final class Reduction {
+    private final int amount, percentage;
+
+    private Reduction(int amount, int percentage) {
+      this.amount = amount;
+      this.percentage = percentage;
+    }
   }
 
   private boolean shieldBlockedDamage(double attackDamage, double blockingReduction) {

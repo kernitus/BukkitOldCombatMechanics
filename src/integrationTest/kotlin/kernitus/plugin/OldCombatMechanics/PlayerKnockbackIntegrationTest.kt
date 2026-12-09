@@ -306,8 +306,14 @@ class PlayerKnockbackIntegrationTest :
                     ocm.config.set("old-player-knockback.enable-knockback-resistance", false)
                     module.reload()
 
+                    // Supply the impulse's inputs in the same server callback as the synthetic hit.
+                    attacker.teleport(Location(attacker.world, 0.0, 100.0, 0.0, 0f, 0f)) shouldBe true
+                    victim.teleport(Location(attacker.world, 2.0, 100.0, 0.0, 0f, 0f)) shouldBe true
+                    victim.velocity = Vector(0, 0, 0)
                     attacker.isSprinting = true
-                    attacker.teleport(attacker.location.apply { yaw = 0f })
+                    // Legacy players can retain their head rotation after a teleport.
+                    val facing = attacker.location.apply { pitch = 0f }.direction
+                    val expected = Vector(0.4, 0.5, 0.0).add(facing.multiply(0.5))
 
                     val event =
                         EntityDamageByEntityEvent(
@@ -318,9 +324,9 @@ class PlayerKnockbackIntegrationTest :
                         )
                     module.onEntityDamageEntity(event)
                     val vector = getPendingVector(victim.uniqueId) ?: error("No knockback stored")
-                    vector.x shouldBe (0.4 plusOrMinus 0.0001)
+                    vector.x shouldBe (expected.x plusOrMinus 0.0001)
                     vector.y shouldBe (0.5 plusOrMinus 0.0001)
-                    vector.z shouldBe (0.5 plusOrMinus 0.0001)
+                    vector.z shouldBe (expected.z plusOrMinus 0.0001)
                     removePending(victim.uniqueId)
                 }
             }

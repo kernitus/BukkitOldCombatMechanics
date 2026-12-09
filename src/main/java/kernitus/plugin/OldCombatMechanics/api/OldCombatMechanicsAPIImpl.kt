@@ -9,6 +9,7 @@ import kernitus.plugin.OldCombatMechanics.ModuleLoader
 import kernitus.plugin.OldCombatMechanics.OCMMain
 import kernitus.plugin.OldCombatMechanics.module.OCMModule
 import kernitus.plugin.OldCombatMechanics.utilities.Config
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerModuleOverrides
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage
 import org.bukkit.Bukkit
@@ -23,13 +24,16 @@ class OldCombatMechanicsAPIImpl(
 
     override fun getAllowedModesets(world: World): Set<String> = Config.getAllowedModesets(world)
 
-    override fun getModesetForPlayer(player: Player): String? =
-        PlayerStorage.getModesetForWorld(player.uniqueId, player.world.uid)
+    override fun getModesetForPlayer(player: Player): String? {
+        checkOwnership(player)
+        return PlayerStorage.getModesetForWorld(player.uniqueId, player.world.uid)
+    }
 
     override fun setModesetForPlayer(
         player: Player,
         modesetName: String,
     ) {
+        checkOwnership(player)
         val normalisedModesetName = modesetName.lowercase(Locale.ROOT)
         validateModesetForPlayer(player, normalisedModesetName)
 
@@ -70,6 +74,7 @@ class OldCombatMechanicsAPIImpl(
         player: Player,
         moduleName: String,
     ) {
+        checkOwnership(player)
         val normalisedModuleName = validateModuleName(moduleName)
         val previousOverride = PlayerModuleOverrides.getOverride(player, normalisedModuleName)
         if (previousOverride != PlayerModuleOverride.DEFAULT &&
@@ -86,6 +91,7 @@ class OldCombatMechanicsAPIImpl(
     }
 
     override fun clearAllModuleOverridesForPlayer(player: Player) {
+        checkOwnership(player)
         val changedOverrides = getModuleOverridesForPlayer(player).toSortedMap()
         if (changedOverrides.isNotEmpty() && PlayerModuleOverrides.clearAll(player)) {
             changedOverrides.forEach { (moduleName, previousOverride) ->
@@ -104,20 +110,24 @@ class OldCombatMechanicsAPIImpl(
         player: Player,
         moduleName: String,
     ): PlayerModuleOverride {
+        checkOwnership(player)
         val normalisedModuleName = validateModuleName(moduleName)
         return PlayerModuleOverrides.getOverride(player, normalisedModuleName)
     }
 
-    override fun getModuleOverridesForPlayer(player: Player): Map<String, PlayerModuleOverride> =
-        ModuleLoader
+    override fun getModuleOverridesForPlayer(player: Player): Map<String, PlayerModuleOverride> {
+        checkOwnership(player)
+        return ModuleLoader
             .getConfigurableModuleNames()
             .associateWith { PlayerModuleOverrides.getOverride(player, it) }
             .filter { (_, override) -> override != PlayerModuleOverride.DEFAULT }
+    }
 
     override fun setModuleOverridesForPlayer(
         player: Player,
         overrides: Map<String, PlayerModuleOverride>,
     ) {
+        checkOwnership(player)
         val validatedOverrides = validateModuleOverrides(overrides)
         val changes =
             validatedOverrides
@@ -150,12 +160,17 @@ class OldCombatMechanicsAPIImpl(
     override fun isModuleEnabledForPlayer(
         player: Player,
         moduleName: String,
-    ): Boolean = getConfigurableModule(moduleName).isEnabled(player)
+    ): Boolean {
+        checkOwnership(player)
+        return getConfigurableModule(moduleName).isEnabled(player)
+    }
 
-    override fun hasAnyOverrideForPlayer(player: Player): Boolean =
-        ModuleLoader
+    override fun hasAnyOverrideForPlayer(player: Player): Boolean {
+        checkOwnership(player)
+        return ModuleLoader
             .getConfigurableModuleNames()
             .any { PlayerModuleOverrides.getOverride(player, it) != PlayerModuleOverride.DEFAULT }
+    }
 
     override fun getModuleNames(): Set<String> = ModuleLoader.getConfigurableModuleNames()
 
@@ -209,6 +224,7 @@ class OldCombatMechanicsAPIImpl(
         moduleName: String,
         newOverride: PlayerModuleOverride,
     ) {
+        checkOwnership(player)
         val normalisedModuleName = validateModuleName(moduleName)
         val previousOverride = PlayerModuleOverrides.getOverride(player, normalisedModuleName)
         if (previousOverride == newOverride) {
@@ -250,7 +266,11 @@ class OldCombatMechanicsAPIImpl(
                 if (overridesChanged) ModuleLoader.toggleModules()
                 ModuleLoader.notifyPlayerStateChanged(player)
             }
-        if (Bukkit.isPrimaryThread()) apply.run() else Bukkit.getScheduler().runTask(plugin, apply)
+        RegionTasks.onEntity(plugin, player, apply)
+    }
+
+    private fun checkOwnership(player: Player) {
+        check(RegionTasks.owns(player)) { "Player operations must run on the player's owning region" }
     }
 
     private data class ModuleOverrideChange(

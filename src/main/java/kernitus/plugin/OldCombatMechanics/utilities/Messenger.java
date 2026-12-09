@@ -10,6 +10,7 @@ import java.util.logging.Level;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import org.bukkit.ChatColor;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 
 public class Messenger {
 
@@ -17,8 +18,8 @@ public class Messenger {
       ChatColor.STRIKETHROUGH + "----------------------------------------------------";
   private static OCMMain plugin;
 
-  private static boolean DEBUG_ENABLED = false;
-  private static String PREFIX = "&6[OCM]&r";
+  private static volatile boolean DEBUG_ENABLED = false;
+  private static volatile String PREFIX = "&6[OCM]&r";
 
   public static void initialise(OCMMain plugin) {
     Messenger.plugin = plugin;
@@ -55,7 +56,12 @@ public class Messenger {
     Objects.requireNonNull(message, "message cannot be null!");
     // Prevents sending of individual empty messages, allowing for selective message disabling.
     if (message.isEmpty()) return;
-    sender.sendMessage(TextUtils.colourise(String.format(message, args)));
+    String formatted = TextUtils.colourise(String.format(message, args));
+    if (RegionTasks.isFolia() && sender instanceof Player && !RegionTasks.owns((Player) sender)) {
+      RegionTasks.onEntity(plugin, (Player) sender, () -> sender.sendMessage(formatted));
+    } else {
+      sender.sendMessage(formatted);
+    }
   }
 
   /**
