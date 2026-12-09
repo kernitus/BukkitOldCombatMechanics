@@ -21,6 +21,7 @@ import org.bukkit.event.EventPriority
 import org.bukkit.event.HandlerList
 import org.bukkit.event.Listener
 import org.bukkit.event.entity.EntityShootBowEvent
+import org.bukkit.event.player.PlayerEvent
 import org.bukkit.inventory.ItemStack
 import org.bukkit.util.Vector
 import java.util.Collections
@@ -42,6 +43,7 @@ class ProjectileLaunchCoordinator(
     private val movement = NativeLaunchMovement(plugin)
     private val insertion = ProjectileInsertion(plugin) { _, player -> offset.isEnabled(player) }
     private val corrected = Collections.newSetFromMap(WeakHashMap<Projectile, Boolean>())
+    private val arrowTypes = setOf("ARROW", "SPECTRAL_ARROW", "TIPPED_ARROW")
 
     private data class Launch(
         val projectile: Projectile,
@@ -86,8 +88,9 @@ class ProjectileLaunchCoordinator(
                 val bow = event.bow
                 if (player != null && projectile != null && bow != null &&
                     (bow.type == Material.BOW || bow.type in customBows) &&
+                    canCorrect(player) &&
                     !projectile.isValid && projectile.shooter == player &&
-                    projectile.type.name in setOf("ARROW", "SPECTRAL_ARROW", "TIPPED_ARROW") &&
+                    projectile.type.name in arrowTypes &&
                     identity.nativeDispatch(true) && identity.mainHand(player, bow)
                 ) {
                     launches[event] = snapshot(projectile, player, Material.BOW, event.force.toDouble())
@@ -101,10 +104,11 @@ class ProjectileLaunchCoordinator(
             EventPriority.HIGHEST,
             { _, raw ->
                 val event = raw as EntityShootBowEvent
+                val launch = launches[event] ?: return@registerEvent
                 // A nested redispatch of this same object must not consume the outer native context.
                 if (identity.nativeDispatch(true)) {
-                    val launch = launches.remove(event)
-                    if (!event.isCancelled && launch != null && event.projectile === launch.projectile) {
+                    launches.remove(event)
+                    if (!event.isCancelled && event.projectile === launch.projectile) {
                         correct(launch)
                     }
                 }
@@ -147,15 +151,16 @@ class ProjectileLaunchCoordinator(
             listener,
             EventPriority.LOWEST,
             { _, event ->
-                if (identity.nativeDispatch(false)) {
-                    val projectile = projectileGetter.invoke(event) as? Projectile
-                    val player = projectile?.shooter as? Player
-                    val item = itemGetter.invoke(event) as? ItemStack
-                    if (projectile != null && player != null && item != null && identity.mainHand(player, item) &&
-                        !projectile.isValid && matches(item.type, projectile.type.name)
-                    ) {
-                        launches[event] = snapshot(projectile, player, item.type, 1.0)
-                    }
+                val player = (event as PlayerEvent).player
+                if (!canCorrect(player)) return@registerEvent
+                val projectile = projectileGetter.invoke(event) as? Projectile
+                val item = itemGetter.invoke(event) as? ItemStack
+                if (projectile != null && item != null && projectile.shooter == player &&
+                    !projectile.isValid && matches(item.type, projectile.type.name) &&
+                    !potionOwnsLaunch(player, item.type) &&
+                    identity.nativeDispatch(false) && identity.mainHand(player, item)
+                ) {
+                    launches[event] = snapshot(projectile, player, item.type, 1.0)
                 }
             },
             plugin,
@@ -165,9 +170,10 @@ class ProjectileLaunchCoordinator(
             listener,
             EventPriority.HIGHEST,
             { _, event ->
+                val launch = launches[event] ?: return@registerEvent
                 if (identity.nativeDispatch(false)) {
-                    val launch = launches.remove(event)
-                    if (!(event as Cancellable).isCancelled && launch != null &&
+                    launches.remove(event)
+                    if (!(event as Cancellable).isCancelled &&
                         projectileGetter.invoke(event) === launch.projectile
                     ) {
                         correct(launch)
@@ -178,6 +184,14 @@ class ProjectileLaunchCoordinator(
         )
     }
 
+    private fun canCorrect(player: Player): Boolean =
+        trajectory.isEnabled(player) || offset.isEnabled(player) || relative.isEnabled(player)
+
+    private fun potionOwnsLaunch(
+        player: Player,
+        material: Material,
+    ): Boolean = material == Material.SPLASH_POTION && potions.isEnabled(player)
+
     private fun snapshot(
         projectile: Projectile,
         player: Player,
@@ -186,9 +200,8 @@ class ProjectileLaunchCoordinator(
     ): Launch {
         // Native shootFromRotation has already run. Preserve its movement, ground state and Paper switch
         // at the first attributed callback, before later listeners can change the shooter or world.
-        val potionOwned = material == Material.SPLASH_POTION && potions.isEnabled(player)
         val inherited =
-            if (!potionOwned && (trajectory.isEnabled(player) || relative.isEnabled(player))) {
+            if (trajectory.isEnabled(player) || relative.isEnabled(player)) {
                 movement.inherited(player)?.clone()
             } else {
                 null
@@ -215,9 +228,8 @@ class ProjectileLaunchCoordinator(
 
     private fun correct(launch: Launch) {
         val (projectile, player, material, force, inherited) = launch
-        val splash = material == Material.SPLASH_POTION
         // The existing potion module owns its complete launch, including configured gravity and inheritance.
-        if (splash && potions.isEnabled(player)) return
+        if (potionOwnsLaunch(player, material)) return
         val changeTrajectory = trajectory.isEnabled(player)
         val changeOffset = offset.isEnabled(player)
         val removeMovement = relative.isEnabled(player)

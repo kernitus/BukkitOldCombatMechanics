@@ -5,12 +5,16 @@
  */
 package kernitus.plugin.OldCombatMechanics
 
+import com.sun.management.ThreadMXBean
 import io.kotest.assertions.withClue
 import io.kotest.common.ExperimentalKotest
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.core.test.Enabled
 import io.kotest.matchers.doubles.plusOrMinus
 import io.kotest.matchers.shouldBe
+import kernitus.plugin.OldCombatMechanics.api.PlayerModuleOverride
 import kernitus.plugin.OldCombatMechanics.utilities.Config
+import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerModuleOverrides
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage
 import kotlinx.coroutines.delay
 import org.bukkit.Bukkit
@@ -32,6 +36,7 @@ import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.java.JavaPlugin
 import org.bukkit.util.Vector
 import java.io.File
+import java.lang.management.ManagementFactory
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -369,6 +374,56 @@ class ProjectileLaunchFidelityIntegrationTest :
                 assertVector(projectile.location.toVector(), checkNotNull(incomingPosition))
             }
         }
+
+        test("disabled corrections preserve native projectile launches") {
+            configure(emptyList())
+
+            fun launchAndCheck() {
+                val projectile = launch(snowball)
+                assertVector(projectile.velocity, checkNotNull(incoming))
+                assertVector(projectile.location.toVector(), checkNotNull(incomingPosition))
+                remove(projectile)
+            }
+            launchAndCheck()
+
+            if (System.getenv("OCM_MEASURE_PROJECTILE_ALLOCATIONS") == "true") {
+                val memory = ManagementFactory.getPlatformMXBean(ThreadMXBean::class.java)
+                check(memory.isThreadAllocatedMemoryEnabled)
+                repeat(1024) { launchAndCheck() }
+                val bytesPerLaunch =
+                    List(5) {
+                        val before = memory.currentThreadAllocatedBytes
+                        repeat(512) { launchAndCheck() }
+                        (memory.currentThreadAllocatedBytes - before) / 512
+                    }
+                File(plugin.dataFolder, "disabled-launch-allocations.txt")
+                    .writeText("Allocated bytes per launch across five 512-launch batches: $bytesPerLaunch\n")
+            }
+        }
+
+        test("a forced launch offset applies only while the override is active")
+            .config(enabledOrReasonIf = { Enabled(modern, "Native throwable attribution is absent") }) {
+                configure(emptyList())
+                val first = launch(snowball)
+                assertVector(first.location.toVector(), checkNotNull(incomingPosition))
+                remove(first)
+
+                PlayerModuleOverrides.setOverride(player, offset, PlayerModuleOverride.FORCE_ENABLED)
+                try {
+                    val corrected = launch(snowball)
+                    val yaw = Math.toRadians(player.location.yaw.toDouble())
+                    assertVector(
+                        corrected.location.toVector(),
+                        player.location.toVector().add(Vector(-cos(yaw) * 0.16, 1.52, -sin(yaw) * 0.16)),
+                        1e-6,
+                    )
+                    remove(corrected)
+                } finally {
+                    PlayerModuleOverrides.clearOverride(player, offset)
+                }
+                val last = launch(snowball)
+                assertVector(last.location.toVector(), checkNotNull(incomingPosition))
+            }
 
         test("plugin-created snowball keeps its explicit position and velocity") {
             val location = player.eyeLocation.clone().add(0.4, 0.2, 0.3)
