@@ -35,6 +35,14 @@ import java.util.stream.Collectors;
 
 public class OCMConfigHandler {
     private static final String CONFIG_NAME = "config.yml";
+    private static final List<String> OPEN_MAPS = Arrays.asList(
+            "disable-attack-cooldown.held-item-attack-speeds",
+            "old-tool-damage.damages",
+            "old-golden-apples.golden-apple-effects",
+            "old-golden-apples.enchanted-golden-apple-effects",
+            "old-potion-effects.potion-durations.drinkable",
+            "old-potion-effects.potion-durations.splash"
+    );
     private final OCMMain plugin;
 
     public OCMConfigHandler(OCMMain instance) {
@@ -50,7 +58,7 @@ public class OCMConfigHandler {
             final YamlConfiguration candidate = CompatibilityCapabilities.newCommentPreservingYaml();
             candidate.load(configFile);
             if (candidate.getInt("config-version") == defaults.getInt("config-version")) {
-                candidate.setDefaults(defaults);
+                applyDefaults(candidate, defaults);
                 return validate.apply(candidate);
             }
 
@@ -76,7 +84,7 @@ public class OCMConfigHandler {
             upgraded = loadDefaults();
             migrateValues(oldConfig, upgraded);
             migrateModuleLists(oldConfig, upgraded);
-            upgraded.setDefaults(defaults);
+            applyDefaults(upgraded, defaults);
         } else {
             upgraded = defaults;
         }
@@ -120,10 +128,20 @@ public class OCMConfigHandler {
         return defaults;
     }
 
+    private static void applyDefaults(YamlConfiguration config, YamlConfiguration defaults) {
+        for (String path : OPEN_MAPS) {
+            if (config.isConfigurationSection(path)) {
+                defaults.set(path, null);
+            }
+        }
+        config.setDefaults(defaults);
+    }
+
     private static void migrateValues(YamlConfiguration oldConfig, YamlConfiguration newConfig) {
         // Keep only current fixed settings and explicitly supported optional settings.
         for (String key : newConfig.getKeys(true)) {
             if ("config-version".equals(key) || newConfig.isConfigurationSection(key)) continue;
+            if (OPEN_MAPS.stream().anyMatch(path -> key.startsWith(path + "."))) continue;
             if (oldConfig.contains(key) && !oldConfig.isConfigurationSection(key)) {
                 newConfig.set(key, oldConfig.get(key));
             }
@@ -133,6 +151,29 @@ public class OCMConfigHandler {
                 "sword-blocking.generalDamageReductionPercentage")) {
             if (oldConfig.contains(key) && !oldConfig.isConfigurationSection(key)) {
                 newConfig.set(key, oldConfig.get(key));
+            }
+        }
+
+        for (String path : OPEN_MAPS) {
+            final ConfigurationSection entries = oldConfig.getConfigurationSection(path);
+            if (entries != null) {
+                replaceMapContents(entries, newConfig.getConfigurationSection(path));
+            }
+        }
+    }
+
+    private static void replaceMapContents(ConfigurationSection entries, ConfigurationSection target) {
+        for (String key : target.getKeys(false)) {
+            if (!entries.isSet(key)) target.set(key, null);
+        }
+        for (String key : entries.getKeys(false)) {
+            final ConfigurationSection child = entries.getConfigurationSection(key);
+            if (child == null) {
+                target.set(key, entries.get(key));
+            } else {
+                ConfigurationSection targetChild = target.getConfigurationSection(key);
+                if (targetChild == null) targetChild = target.createSection(key);
+                replaceMapContents(child, targetChild);
             }
         }
     }

@@ -14,7 +14,9 @@ import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
 import kernitus.plugin.OldCombatMechanics.module.ModuleFishingRodVelocity
 import kernitus.plugin.OldCombatMechanics.utilities.Config
+import kernitus.plugin.OldCombatMechanics.utilities.ConfigUtils
 import kernitus.plugin.OldCombatMechanics.utilities.damage.WeaponDamages
+import kernitus.plugin.OldCombatMechanics.utilities.potions.PotionKey
 import org.bukkit.Bukkit
 import org.bukkit.Material
 import org.bukkit.configuration.file.YamlConfiguration
@@ -249,6 +251,93 @@ class ConfigMigrationIntegrationTest :
                         }
                         oldConfig.save(configFile)
                         shouldThrow<IllegalStateException> { Config.reload() }
+                    }
+                }
+            }
+        }
+
+        test("config upgrade preserves entries in open-ended maps and discards obsolete fixed settings") {
+            runSync {
+                withConfigFile {
+                    val configFile = File(ocm.dataFolder, "config.yml")
+                    val config = YamlConfiguration.loadConfiguration(configFile)
+                    val version = config.getInt("config-version")
+                    val speeds = "disable-attack-cooldown.held-item-attack-speeds"
+                    val effects = "old-golden-apples"
+                    val potionDurations = "old-potion-effects.potion-durations"
+                    config.set("config-version", version - 1)
+                    config.set("force-below-1-18-1-config-upgrade", true)
+                    config.set(speeds, null)
+                    config.set("$speeds.DIAMOND_SWORD", 2.75)
+                    config.set("old-tool-damage.damages.STICK", 6.25)
+                    config.set("$effects.golden-apple-effects", null)
+                    config.set("$effects.golden-apple-effects.speed.duration", 10)
+                    config.set("$effects.golden-apple-effects.speed.amplifier", 2)
+                    config.set("$effects.enchanted-golden-apple-effects.jump_boost.duration", 12)
+                    config.set("$effects.enchanted-golden-apple-effects.jump_boost.amplifier", 1)
+                    config.set("$potionDurations.drinkable.SPEED", 1.75)
+                    config.set("$potionDurations.splash.SPEED", 0.75)
+                    config.set("old-fishing-knockback.hitCooldown", 1000)
+                    config.save(configFile)
+
+                    Config.reload()
+
+                    ocm.config.getInt("config-version") shouldBe version
+                    val loadedSpeeds = ConfigUtils.loadMaterialDoubleMap(ocm.config.getConfigurationSection(speeds))
+                    loadedSpeeds shouldBe mapOf(Material.DIAMOND_SWORD to 2.75)
+                    WeaponDamages.getDamage(Material.STICK) shouldBe 6.25
+                    ocm.config.getConfigurationSection("$effects.golden-apple-effects")!!.getKeys(false) shouldBe
+                        setOf("speed")
+                    ocm.config.contains("$effects.golden-apple-effects.regeneration.duration") shouldBe false
+                    ocm.config.getInt("$effects.golden-apple-effects.speed.duration") shouldBe 10
+                    ocm.config.getInt("$effects.golden-apple-effects.speed.amplifier") shouldBe 2
+                    ocm.config.getInt("$effects.enchanted-golden-apple-effects.jump_boost.duration") shouldBe 12
+                    ocm.config.getInt("$effects.enchanted-golden-apple-effects.jump_boost.amplifier") shouldBe 1
+                    val potions =
+                        ConfigUtils.loadPotionDurationsList(
+                            ocm.config.getConfigurationSection("old-potion-effects"),
+                        )
+                    val speed = checkNotNull(potions[PotionKey.fromConfigKey("SPEED").get()])
+                    speed.drinkable() shouldBe 35
+                    speed.splash() shouldBe 15
+                    ocm.config.contains("old-fishing-knockback.hitCooldown") shouldBe false
+
+                    val written = YamlConfiguration.loadConfiguration(configFile)
+                    written.getConfigurationSection(speeds)!!.getKeys(false) shouldBe setOf("DIAMOND_SWORD")
+                    written.getConfigurationSection("$effects.golden-apple-effects")!!.getKeys(false) shouldBe
+                        setOf("speed")
+                    Config.reload()
+                    ocm.config.contains("$effects.golden-apple-effects.regeneration.duration") shouldBe false
+                }
+            }
+        }
+
+        for (explicit in listOf(false, true)) {
+            test("migration uses attack speed defaults only for an absent map with explicit=$explicit") {
+                runSync {
+                    withConfigFile {
+                        val file = File(ocm.dataFolder, "config.yml")
+                        val config = YamlConfiguration.loadConfiguration(file)
+                        val speeds = "disable-attack-cooldown.held-item-attack-speeds"
+                        val bundledSpeed = config.getDouble("$speeds.TRIDENT")
+                        config.set("config-version", config.getInt("config-version") - 1)
+                        config.set("force-below-1-18-1-config-upgrade", true)
+                        config.set(speeds, null)
+                        if (explicit) config.createSection(speeds)
+                        config.save(file)
+
+                        Config.reload()
+
+                        val written = YamlConfiguration.loadConfiguration(file)
+                        for (view in listOf(written, ocm.config)) {
+                            val map = checkNotNull(view.getConfigurationSection(speeds))
+                            if (explicit) {
+                                map.getKeys(false) shouldBe emptySet()
+                                view.contains("$speeds.TRIDENT") shouldBe false
+                            } else {
+                                view.getDouble("$speeds.TRIDENT") shouldBe bundledSpeed
+                            }
+                        }
                     }
                 }
             }
