@@ -30,6 +30,7 @@ import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 
@@ -41,7 +42,7 @@ public class EntityDamageByEntityListener extends OCMModule {
   private final Map<UUID, Double> lastDamages = new ConcurrentHashMap<>();
   private final Map<UUID, Long> lastDamageExpiryTicks = new ConcurrentHashMap<>();
   private final Map<UUID, Object> regionalExpiry = new ConcurrentHashMap<>();
-  private final Map<UUID, LivingEntity> clearedNativeHistories = new ConcurrentHashMap<>();
+  private final Map<UUID, ClearedHistory> clearedNativeHistories = new ConcurrentHashMap<>();
   private volatile long historyGeneration;
   private long tickCounter;
   private final Map<EntityDamageEvent, PendingDamage> pendingDamages =
@@ -67,6 +68,22 @@ public class EntityDamageByEntityListener extends OCMModule {
     super(plugin, "entity-damage-listener");
     INSTANCE = this;
     AttackCooldownSnapshot.register(plugin);
+    if (RegionTasks.isFolia()) {
+      // Run after the ordered LOWEST group. A re-enabled listener can reclaim this victim first.
+      Bukkit.getPluginManager()
+          .registerEvent(
+              EntityDamageEvent.class,
+              new Listener() {},
+              EventPriority.LOW,
+              (listener, event) -> {
+                EntityDamageEvent damage = (EntityDamageEvent) event;
+                if (damage.getEntity() instanceof LivingEntity) {
+                  finishHandover((LivingEntity) damage.getEntity(), damage);
+                }
+              },
+              plugin,
+              true);
+    }
   }
 
   public static EntityDamageByEntityListener getINSTANCE() {
@@ -91,35 +108,63 @@ public class EntityDamageByEntityListener extends OCMModule {
 
   private void setEnabled(boolean enabled) {
     if (this.enabled == enabled) return;
+    if (!enabled) historyGeneration++;
     this.enabled = enabled;
     if (enabled) {
       startExpirySweeperIfNeeded();
     } else {
       stopExpirySweeperIfNeeded();
-      historyGeneration++;
+      pendingDamages.clear();
+      if (RegionTasks.isFolia()) {
+        clearedNativeHistories.forEach(
+            (id, history) -> {
+              LivingEntity target = history.victim;
+              if (RegionTasks.owns(target)) finishHandover(target, null);
+              else RegionTasks.later(plugin, target, () -> finishHandover(target, null), 1);
+            });
+        // Only a victim whose native baseline was cleared needs to retain its history.
+        lastDamages
+            .keySet()
+            .removeIf(
+                id -> {
+                  if (clearedNativeHistories.containsKey(id)) return false;
+                  regionalExpiry.remove(id);
+                  acceptedDamageSequences.remove(id);
+                  return true;
+                });
+        return;
+      }
       clearedNativeHistories.forEach(
-          (uuid, target) -> {
+          (uuid, history) -> {
+            LivingEntity target = history.victim;
             final Double baseline = lastDamages.get(uuid);
             if (baseline == null) return;
-            final Runnable restore =
-                () -> {
-                  if (target.isValid() && target.getLastDamage() == 0 && hasImmunity(target)) {
-                    target.setLastDamage(baseline);
-                  }
-                };
-            if (RegionTasks.isFolia() && !RegionTasks.owns(target)) {
-              RegionTasks.later(plugin, target, restore, 1L);
-            } else {
-              restore.run();
+            if (target.isValid() && target.getLastDamage() == 0 && hasImmunity(target)) {
+              target.setLastDamage(baseline);
             }
           });
       clearedNativeHistories.clear();
       lastDamages.clear();
       lastDamageExpiryTicks.clear();
       regionalExpiry.clear();
-      pendingDamages.clear();
       acceptedDamageSequences.clear();
     }
+  }
+
+  private void finishHandover(LivingEntity victim, EntityDamageEvent event) {
+    final UUID id = victim.getUniqueId();
+    final ClearedHistory history = clearedNativeHistories.get(id);
+    if (history == null || history.victim != victim || history.generation == historyGeneration)
+      return;
+    final Double baseline = lastDamages.get(id);
+    if (baseline != null
+        && victim.isValid()
+        && victim.getLastDamage() == 0
+        && hasImmunity(victim)) {
+      if (event == null || damageSourceBypassesCooldown(event)) victim.setLastDamage(baseline);
+      else reconcileNativeImmunity(event, victim, baseline, false);
+    }
+    clearStoredDamage(id);
   }
 
   private void startExpirySweeperIfNeeded() {
@@ -183,6 +228,18 @@ public class EntityDamageByEntityListener extends OCMModule {
 
   @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
   public void onEntityDamage(EntityDamageEvent event) {
+    if (!enabled) return;
+    if (RegionTasks.isFolia() && event.getEntity() instanceof LivingEntity) {
+      final UUID id = event.getEntity().getUniqueId();
+      final ClearedHistory history = clearedNativeHistories.get(id);
+      if (history != null && history.generation != historyGeneration) {
+        synchronized (this) {
+          if (!enabled) return;
+          clearedNativeHistories.replace(
+              id, history, new ClearedHistory(history.victim, historyGeneration));
+        }
+      }
+    }
     if (!enabledByConfig && !hasApplicableOverride(event)) {
       reconcileNativeImmunity(event);
       return;
@@ -228,6 +285,11 @@ public class EntityDamageByEntityListener extends OCMModule {
       return;
     }
 
+    reconcileNativeImmunity(event, victim, baseline, true);
+  }
+
+  private void reconcileNativeImmunity(
+      EntityDamageEvent event, LivingEntity victim, double baseline, boolean trackHistory) {
     final double nativeHistory = victim.getLastDamage();
     final BlockingDamageRecalculation.OriginalDamage original =
         BlockingDamageRecalculation.captureImmunityState(event);
@@ -243,11 +305,13 @@ public class EntityDamageByEntityListener extends OCMModule {
       if (original == null) {
         event.setDamage(incoming - baseline);
       } else if (!BlockingDamageRecalculation.replaceNativeImmunity(event, -baseline)) {
-        retainOriginalNativeDamage(event, original);
+        retainOriginalNativeDamage(event, original, trackHistory);
+        if (!trackHistory) victim.setLastDamage(baseline);
         return;
       }
     }
-    pendingDamages.put(event, new PendingDamage(incoming, damageSequence.incrementAndGet()));
+    if (trackHistory && enabled)
+      pendingDamages.put(event, new PendingDamage(incoming, damageSequence.incrementAndGet()));
   }
 
   private void processEntityDamage(
@@ -485,9 +549,20 @@ public class EntityDamageByEntityListener extends OCMModule {
 
   private void retainOriginalNativeDamage(
       EntityDamageEvent event, BlockingDamageRecalculation.OriginalDamage original) {
+    retainOriginalNativeDamage(event, original, true);
+  }
+
+  private void retainOriginalNativeDamage(
+      EntityDamageEvent event,
+      BlockingDamageRecalculation.OriginalDamage original,
+      boolean trackHistory) {
     final PendingDamage pending = pendingDamages.remove(event);
     if (original != null) original.restore();
-    if (original != null && !event.isCancelled() && event.getEntity() instanceof LivingEntity) {
+    if (trackHistory
+        && enabled
+        && original != null
+        && !event.isCancelled()
+        && event.getEntity() instanceof LivingEntity) {
       // MONITOR must retain the accepted native baseline, because an earlier hit may already
       // have scheduled the usual next-tick history clear. Keep this event's ordering token.
       pendingDamages.put(
@@ -528,6 +603,7 @@ public class EntityDamageByEntityListener extends OCMModule {
   public void afterEntityDamage(EntityDamageEvent event) {
     final Entity damagee = event.getEntity();
     final PendingDamage pending = pendingDamages.remove(event);
+    if (!enabled) return;
     if (pending != null && !event.isCancelled() && damagee instanceof LivingEntity) {
       final UUID uuid = damagee.getUniqueId();
       // A nested accepted event must not be overwritten when an older outer event finishes.
@@ -545,17 +621,7 @@ public class EntityDamageByEntityListener extends OCMModule {
         final LivingEntity livingDamagee = (LivingEntity) damagee;
         final long generation = historyGeneration;
         RegionTasks.later(
-            plugin,
-            livingDamagee,
-            () -> {
-              if (generation != historyGeneration || resolveStoredDamage(livingDamagee) == null)
-                return;
-              livingDamagee.setLastDamage(0);
-              clearedNativeHistories.put(damagee.getUniqueId(), livingDamagee);
-              debug("Set last damage to 0", damagee);
-              debug("Set last damage to 0");
-            },
-            1L);
+            plugin, livingDamagee, () -> clearNativeHistory(livingDamagee, generation), 1L);
       }
     } else {
       // A rejected environmental hit must not discard a successful hit's baseline.
@@ -576,6 +642,28 @@ public class EntityDamageByEntityListener extends OCMModule {
       }
       debug("Non-entity damage, using default last damage", damagee);
       debug("Non-entity damage, using default last damage");
+    }
+  }
+
+  // Publish a cleared history before a concurrent Folia deactivation schedules its restoration.
+  private void clearNativeHistory(LivingEntity victim, long generation) {
+    synchronized (this) {
+      if (!enabled || generation != historyGeneration || resolveStoredDamage(victim) == null)
+        return;
+      victim.setLastDamage(0);
+      clearedNativeHistories.put(victim.getUniqueId(), new ClearedHistory(victim, generation));
+    }
+    debug("Set last damage to 0", victim);
+    debug("Set last damage to 0");
+  }
+
+  private static final class ClearedHistory {
+    final LivingEntity victim;
+    final long generation;
+
+    ClearedHistory(LivingEntity victim, long generation) {
+      this.victim = victim;
+      this.generation = generation;
     }
   }
 

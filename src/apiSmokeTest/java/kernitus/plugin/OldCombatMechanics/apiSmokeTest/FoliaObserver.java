@@ -6,8 +6,13 @@
 package kernitus.plugin.OldCombatMechanics.apiSmokeTest;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -16,12 +21,17 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import kernitus.plugin.OldCombatMechanics.ModuleLoader;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
+import kernitus.plugin.OldCombatMechanics.utilities.Config;
+import kernitus.plugin.OldCombatMechanics.utilities.damage.EntityDamageByEntityListener;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.OCMEntityDamageByEntityEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.attribute.Attribute;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Arrow;
 import org.bukkit.entity.Cow;
 import org.bukkit.entity.Husk;
@@ -131,30 +141,232 @@ public final class FoliaObserver extends JavaPlugin implements Listener {
           .thenCompose(
               ignored ->
                   players == null
-                      ? CompletableFuture.completedFuture(null)
+                      ? testDamageHandover(ocm, secondFight)
                       : players.testForeignAttackSpeedOnQuit(secondFight.player))
-          .thenCompose(
-              ignored -> CompletableFuture.allOf(cleanup(firstFight), cleanup(secondFight)))
           .thenCompose(
               ignored ->
                   players != null
                       ? CompletableFuture.completedFuture(null)
-                      : globally(
-                          () -> {
-                            Bukkit.getPluginManager().disablePlugin(ocm);
-                            require(!ocm.isEnabled(), "OCM remained enabled after disable");
-                            require(
-                                !ocm.getPacketSupport().isReady(),
-                                "Packet backend remained ready after disable");
-                            if (standalonePackets != null) {
-                              require(
-                                  standalonePackets.isEnabled(),
-                                  "Standalone PacketEvents disabled with OCM");
-                            }
-                          }))
+                      : testRejectedConfigVisits(ocm, firstFight, standalonePackets))
+          .thenCompose(
+              ignored -> CompletableFuture.allOf(cleanup(firstFight), cleanup(secondFight)))
           .whenComplete((ignored, failure) -> complete(failure));
     } catch (Throwable failure) {
       complete(failure);
+    }
+  }
+
+  private CompletableFuture<Void> testDamageHandover(OCMMain ocm, Fight fight) {
+    final Cow weakerFirst = fight.target;
+    final CompletableFuture<Void> done = new CompletableFuture<>();
+    return inRegion(
+            fight.origin,
+            () -> {
+              final Cow strongerFirst =
+                  fight
+                      .origin
+                      .getWorld()
+                      .spawn(
+                          fight.origin.clone().add(3, 0, 2),
+                          Cow.class,
+                          false,
+                          cow -> {
+                            cow.setAI(false);
+                            cow.setPersistent(false);
+                          });
+              final List<Cow> victims = Arrays.asList(weakerFirst, strongerFirst);
+              for (Cow victim : victims) {
+                require(
+                    Bukkit.isOwnedByCurrentRegion(victim), "Handover victims must share a region");
+                victim.setMaximumNoDamageTicks(60);
+                victim.setNoDamageTicks(0);
+                victim.setHealth(
+                    Objects.requireNonNull(victim.getAttribute(Attribute.MAX_HEALTH)).getValue());
+                fight.attacker.attack(victim);
+                require(
+                    victim.getLastDamage() == fight.damage,
+                    "Missing native baseline before handover");
+              }
+              weakerFirst
+                  .getScheduler()
+                  .runAtFixedRate(
+                      this,
+                      task -> {
+                        if (weakerFirst.getLastDamage() != 0 || strongerFirst.getLastDamage() != 0)
+                          return;
+                        task.cancel();
+                        run(
+                            () -> {
+                              try {
+                                // Hold the shared owner until reload has queued both restores.
+                                awaitGlobal(
+                                    () ->
+                                        withTestConfig(
+                                            ocm,
+                                            FoliaObserver::disableDamageModules,
+                                            () -> {
+                                              Config.reload();
+                                              require(
+                                                  !EntityDamageByEntityListener.getINSTANCE()
+                                                      .isEnabled(),
+                                                  "A damage module remained active");
+                                            }));
+                                for (Cow victim : victims) {
+                                  require(
+                                      victim.getLastDamage() == 0 && victim.getNoDamageTicks() > 30,
+                                      "The native immunity handover was not pending");
+                                }
+                                checkFirstHandoverHits(fight, weakerFirst, strongerFirst);
+                              } finally {
+                                strongerFirst.remove();
+                              }
+                            },
+                            done);
+                      },
+                      () ->
+                          done.completeExceptionally(
+                              new AssertionError("Victim retired before handover")),
+                      1,
+                      1);
+            })
+        .thenCompose(ignored -> done);
+  }
+
+  private static void checkFirstHandoverHits(Fight fight, Cow weakerFirst, Cow strongerFirst) {
+    final double weakerTargetHealth = weakerFirst.getHealth();
+    weakerFirst.damage(fight.damage - 1, fight.attacker);
+    require(
+        weakerFirst.getHealth() == weakerTargetHealth,
+        "A weaker first hit bypassed immunity during handover");
+    require(
+        weakerFirst.getLastDamage() == fight.damage,
+        "The weaker first hit lost the native baseline");
+
+    final double strongerHit = fight.damage + 2;
+    final double strongerTargetHealth = strongerFirst.getHealth();
+    strongerFirst.damage(strongerHit, fight.attacker);
+    require(
+        strongerFirst.getHealth() == strongerTargetHealth - 2,
+        "A stronger first hit failed to apply only the excess during handover");
+    require(
+        strongerFirst.getLastDamage() == strongerHit,
+        "The stronger first hit did not publish its new native baseline");
+
+    weakerFirst.damage(strongerHit, fight.attacker);
+    require(
+        weakerFirst.getHealth() == weakerTargetHealth - 2,
+        "Native overdamage did not resume after handover");
+    strongerFirst.damage(strongerHit - 1, fight.attacker);
+    require(
+        strongerFirst.getHealth() == strongerTargetHealth - 2,
+        "A follow-up hit bypassed the stronger native baseline");
+  }
+
+  private static void disableDamageModules(YamlConfiguration config) {
+    final List<String> damage =
+        Arrays.asList(
+            "old-tool-damage",
+            "old-potion-effects",
+            "old-critical-hits",
+            "old-armour-strength",
+            "sword-blocking");
+    final List<String> groups = new ArrayList<>();
+    groups.add("always_enabled_modules");
+    for (String mode : config.getConfigurationSection("modesets").getKeys(false))
+      groups.add("modesets." + mode);
+    for (String group : groups) {
+      List<String> entries = config.getStringList(group);
+      entries.removeAll(damage);
+      config.set(group, entries);
+    }
+    List<String> disabled = config.getStringList("disabled_modules");
+    disabled.removeAll(damage);
+    disabled.addAll(damage);
+    config.set("disabled_modules", disabled);
+  }
+
+  private CompletableFuture<Void> testRejectedConfigVisits(
+      OCMMain ocm, Fight fight, Plugin standalone) {
+    final int original = 47;
+    final CompletableFuture<Void> drained = new CompletableFuture<>();
+    return inRegion(
+            fight.origin,
+            () -> {
+              fight.target.setMaximumNoDamageTicks(original);
+              awaitGlobal(
+                  () -> {
+                    // Hold the owner across queuing a real module visit and rejecting the
+                    // configuration.
+                    ModuleLoader.getConfigurableModule("attack-frequency").reload();
+                    withTestConfig(
+                        ocm,
+                        config -> {
+                          List<String> invalid = config.getStringList("always_enabled_modules");
+                          invalid.add("entity-damage-listener");
+                          config.set("always_enabled_modules", invalid);
+                        },
+                        () -> {
+                          try {
+                            Config.reload();
+                            throw new AssertionError(
+                                "OCM accepted an invalid module configuration");
+                          } catch (IllegalStateException expected) {
+                            require(
+                                expected.getMessage().contains("entity-damage-listener"),
+                                "Unexpected config failure: " + expected);
+                          }
+                          Bukkit.getPluginManager().disablePlugin(ocm);
+                        });
+                    require(
+                        !ocm.isEnabled() && !ocm.getPacketSupport().isReady(),
+                        "OCM did not release its backend on disable");
+                    if (standalone != null)
+                      require(standalone.isEnabled(), "Standalone PacketEvents disabled with OCM");
+                    // Enter the same region queue behind the visit, before releasing the owning
+                    // tick.
+                    Bukkit.getRegionScheduler()
+                        .execute(
+                            this,
+                            fight.origin,
+                            () ->
+                                run(
+                                    () ->
+                                        require(
+                                            fight.target.getMaximumNoDamageTicks() == original,
+                                            "A queued chunk visit altered immunity after disable"),
+                                    drained));
+                  });
+            })
+        .thenCompose(ignored -> drained);
+  }
+
+  private void awaitGlobal(Runnable action) {
+    try {
+      globally(action).get(10, TimeUnit.SECONDS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new AssertionError("Interrupted while holding the victim's region", interrupted);
+    } catch (java.util.concurrent.ExecutionException
+        | java.util.concurrent.TimeoutException failure) {
+      throw new AssertionError("Global lifecycle operation failed", failure);
+    }
+  }
+
+  private static void withTestConfig(
+      OCMMain ocm, Consumer<YamlConfiguration> modify, Runnable action) {
+    final Path file = ocm.getDataFolder().toPath().resolve("config.yml");
+    try {
+      final byte[] original = Files.readAllBytes(file);
+      final YamlConfiguration config = YamlConfiguration.loadConfiguration(file.toFile());
+      modify.accept(config);
+      try {
+        config.save(file.toFile());
+        action.run();
+      } finally {
+        Files.write(file, original);
+      }
+    } catch (IOException failure) {
+      throw new UncheckedIOException(failure);
     }
   }
 
@@ -238,6 +450,7 @@ public final class FoliaObserver extends JavaPlugin implements Listener {
                               world.spawn(
                                   origin,
                                   Husk.class,
+                                  false, // Keep random weapons and spawn modifiers out of the hit.
                                   husk -> {
                                     husk.setAI(false);
                                     husk.setPersistent(false);
@@ -249,6 +462,7 @@ public final class FoliaObserver extends JavaPlugin implements Listener {
                               world.spawn(
                                   origin.clone().add(0, 0, 2),
                                   Cow.class,
+                                  false,
                                   cow -> {
                                     cow.setAI(false);
                                     cow.setPersistent(false);
@@ -285,7 +499,7 @@ public final class FoliaObserver extends JavaPlugin implements Listener {
           final double dealt = health - fight.target.getHealth();
           require(
               players == null ? Math.abs(dealt - fight.damage) < 0.001 : dealt > 0,
-              "Unexpected native melee damage " + dealt);
+              "Unexpected native melee damage " + dealt + " for fixture " + fight.damage);
         });
   }
 
@@ -382,7 +596,7 @@ public final class FoliaObserver extends JavaPlugin implements Listener {
           failure == null
               ? "PASS\nIndependent region damage and native arrow hit\n"
                   + (players == null
-                      ? "Reload changed mob immunity in both regions. Backend released during plugin disable.\n"
+                      ? "Reload changed mob immunity in both regions. First weaker and stronger hits preserved native immunity during handover. Queued mob visits had no effect after configuration rejection and plugin disable. Backend released during plugin disable.\n"
                       : "Native player attacks, item reconciliation, remote Punch knockback, chorus vetoes and redirection, teleport effects, walking and superseding teleports, world modesets, temporary shield recovery and quit cleanup.\n")
               : "FAIL\n" + failure + "\n";
       Files.write(

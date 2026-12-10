@@ -5,10 +5,12 @@
  */
 package kernitus.plugin.OldCombatMechanics.module;
 
+import com.cryptomorin.xseries.XAttribute;
 import io.papermc.paper.datacomponent.DataComponentTypes;
 import io.papermc.paper.datacomponent.item.Consumable;
 import io.papermc.paper.datacomponent.item.consumable.ConsumeEffect;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
@@ -22,11 +24,15 @@ import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector;
 import org.bukkit.Bukkit;
 import org.bukkit.Effect;
 import org.bukkit.EntityEffect;
+import org.bukkit.Fluid;
 import org.bukkit.GameEvent;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.Sound;
 import org.bukkit.SoundCategory;
+import org.bukkit.World;
+import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.entity.Player;
@@ -36,6 +42,8 @@ import org.bukkit.event.player.PlayerItemConsumeEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.util.BoundingBox;
+import org.bukkit.util.NumberConversions;
 
 /** A module to control chorus fruits. */
 public class ModuleChorusFruit extends OCMModule {
@@ -44,6 +52,7 @@ public class ModuleChorusFruit extends OCMModule {
   private final ConcurrentHashMap<UUID, PlayerItemConsumeEvent> chorusConsumptions =
       new ConcurrentHashMap<>();
   private final AtomicBoolean warnedTeleportSequence = new AtomicBoolean();
+  private final AtomicBoolean warnedImpulseReset = new AtomicBoolean();
 
   private BiFunction<Location, Double, Location> foliaCandidate =
       (origin, distance) -> candidate(origin, distance, origin.getWorld().getMaxHeight());
@@ -98,7 +107,8 @@ public class ModuleChorusFruit extends OCMModule {
 
   @EventHandler
   public void onTeleport(PlayerTeleportEvent e) {
-    if (e.getCause() != PlayerTeleportEvent.TeleportCause.CHORUS_FRUIT) return;
+    if (RegionTasks.isFolia() || e.getCause() != PlayerTeleportEvent.TeleportCause.CHORUS_FRUIT)
+      return;
 
     final Player player = e.getPlayer();
     if (!isEnabled(player)) return;
@@ -116,7 +126,6 @@ public class ModuleChorusFruit extends OCMModule {
       return;
     }
 
-    if (RegionTasks.isFolia()) return;
     // Not sure when this can occur, but it is marked as @Nullable
     final Location toLocation = e.getTo();
 
@@ -168,7 +177,7 @@ public class ModuleChorusFruit extends OCMModule {
     final boolean chorusFruit = event.getItem().getType() == Material.CHORUS_FRUIT;
     if (!chorusFruit && !chorusConsumptions.containsKey(id)) return;
     final double distance = getMaxTeleportationDistance();
-    if (!(distance > 0) || distance == 8 || !isEnabled(player)) return;
+    if (Double.isNaN(distance) || distance == 8 || !isEnabled(player)) return;
     if (!fromNativeConsumption(false)) return;
     if (event.isCancelled() || !chorusFruit) {
       chorusConsumptions.remove(id);
@@ -190,7 +199,8 @@ public class ModuleChorusFruit extends OCMModule {
         || event.getCause() != PlayerTeleportEvent.TeleportCause.CHORUS_FRUIT) return;
     final Player player = event.getPlayer();
     final double distance = getMaxTeleportationDistance();
-    if (!(distance > 0) || distance == 8 || event.getTo() == null || !isEnabled(player)) return;
+    if (Double.isNaN(distance) || distance == 8 || event.getTo() == null || !isEnabled(player))
+      return;
     final PlayerItemConsumeEvent consumption = chorusConsumptions.get(player.getUniqueId());
     if (consumption == null
         || consumption.getPlayer() != player
@@ -198,6 +208,10 @@ public class ModuleChorusFruit extends OCMModule {
         || consumption.getItem().getType() != Material.CHORUS_FRUIT
         || !fromNativeConsumption(true)) return;
     chorusConsumptions.remove(player.getUniqueId(), consumption);
+    if (distance <= 0) {
+      event.setCancelled(true);
+      return;
+    }
     final Search search;
     try {
       search = new Search(player, distance, consumption.getItem());
@@ -238,6 +252,10 @@ public class ModuleChorusFruit extends OCMModule {
     final UUID id;
     final Player player;
     final Location origin;
+    final BoundingBox localBounds;
+    final double checkedWidth;
+    final double checkedHeight;
+    final double checkedScale;
     final double distance;
     final boolean directionalParticles;
     final Object connection;
@@ -249,6 +267,11 @@ public class ModuleChorusFruit extends OCMModule {
       this.player = player;
       this.id = player.getUniqueId();
       this.origin = player.getLocation();
+      this.localBounds =
+          player.getBoundingBox().shift(-origin.getX(), -origin.getY(), -origin.getZ());
+      this.checkedWidth = player.getWidth();
+      this.checkedHeight = player.getHeight();
+      this.checkedScale = scaleOf(player);
       this.distance = distance;
       this.directionalParticles = DirectionalParticles.enabled(consumedItem);
       // Folia can teleport a player within a region without a Bukkit event. Its connection
@@ -287,11 +310,20 @@ public class ModuleChorusFruit extends OCMModule {
     void tryNext(int remaining, Location fallback) {
       if (!current()) return;
       if (remaining == 0) {
-        finish(fallback);
+        finish(null, fallback);
         return;
       }
-      Location target = foliaCandidate.apply(origin, distance);
-      if (!isChunkLoaded(target) || !CompatibilityCapabilities.isInsideWorldBorder(target)) {
+      final Location target = foliaCandidate.apply(origin, distance);
+      if (!Double.isFinite(target.getX())
+          || !Double.isFinite(target.getY())
+          || !Double.isFinite(target.getZ())
+          || !CompatibilityCapabilities.isInsideWorldBorder(target)) {
+        tryNext(remaining - 1, fallback);
+        return;
+      }
+      final BoundingBox bounds = localBounds.clone().shift(target);
+      final World world = target.getWorld();
+      if (!Landing.chunksAvailable(world, bounds, false)) {
         tryNext(remaining - 1, fallback);
         return;
       }
@@ -300,27 +332,44 @@ public class ModuleChorusFruit extends OCMModule {
           target,
           () -> {
             if (!current()) return;
-            if (isChunkLoaded(target) && isSafe(target)) finish(target);
-            else tryNext(remaining - 1, fallback);
+            try {
+              if (Landing.canStand(target, bounds)) finish(target, fallback);
+              else tryNext(remaining - 1, fallback);
+            } catch (NoSuchMethodError | NoClassDefFoundError unavailable) {
+              // Keep the native destination on Folia builds without the collision and fluid APIs.
+              finish(null, fallback);
+            }
           });
     }
 
-    void finish(Location destination) {
-      RegionTasks.later(plugin, player, () -> requestTeleport(destination), this::discard, 1);
+    boolean stillFits() {
+      return player.getWidth() <= checkedWidth
+          && player.getHeight() <= checkedHeight
+          && scaleOf(player) <= checkedScale;
     }
 
-    void requestTeleport(Location destination) {
+    void finish(Location candidate, Location fallback) {
+      RegionTasks.later(
+          plugin, player, () -> requestTeleport(candidate, fallback), this::discard, 1);
+    }
+
+    void requestTeleport(Location candidate, Location fallback) {
       if (!canCommit()) {
         discard();
         return;
       }
 
+      final boolean customLanding = candidate != null && stillFits();
+      final Location destination = customLanding ? candidate : fallback;
       // Folia may omit the event for teleportAsync. Ask protection listeners before moving
       // and use the exact destination they approve, including any redirect.
       final Location source = player.getLocation();
       final PlayerTeleportEvent decision =
           new PlayerTeleportEvent(
-              player, source.clone(), destination, PlayerTeleportEvent.TeleportCause.CHORUS_FRUIT);
+              player,
+              source.clone(),
+              destination.clone(),
+              PlayerTeleportEvent.TeleportCause.CHORUS_FRUIT);
       Bukkit.getPluginManager().callEvent(decision);
       if (decision.isCancelled() || decision.getTo() == null || !canCommit()) {
         discard();
@@ -328,6 +377,11 @@ public class ModuleChorusFruit extends OCMModule {
       }
 
       final Location approved = decision.getTo().clone();
+      // A listener can also change the player's pose or scale during the decision.
+      if (customLanding && sameCoordinates(destination, approved) && !stillFits()) {
+        discard();
+        return;
+      }
       try {
         player
             .teleportAsync(approved, PlayerTeleportEvent.TeleportCause.PLUGIN)
@@ -355,6 +409,7 @@ public class ModuleChorusFruit extends OCMModule {
       try {
         final Location destination = player.getLocation();
         player.setFallDistance(0);
+        resetImpulseContext(player);
         player.playEffect(EntityEffect.TELEPORT_ENDER);
         destination
             .getWorld()
@@ -385,8 +440,46 @@ public class ModuleChorusFruit extends OCMModule {
     }
   }
 
+  private static boolean sameCoordinates(Location first, Location second) {
+    return first.getWorld() == second.getWorld()
+        && first.getX() == second.getX()
+        && first.getY() == second.getY()
+        && first.getZ() == second.getZ();
+  }
+
+  private static double scaleOf(Player player) {
+    final Attribute attribute = XAttribute.SCALE.get();
+    final AttributeInstance scale = attribute == null ? null : player.getAttribute(attribute);
+    // Attribute writes can precede the corresponding dimensions update.
+    return scale == null ? 1 : scale.getValue();
+  }
+
   private void reportTeleportFailure(Throwable failure) {
     plugin.getLogger().warning("Could not complete the chorus-fruit teleport: " + failure);
+  }
+
+  private void resetImpulseContext(Player player) {
+    try {
+      final Object handle = player.getClass().getMethod("getHandle").invoke(player);
+      final Method reset = ImpulseReset.METHOD.get(handle.getClass());
+      if (reset != null) reset.invoke(handle);
+    } catch (ReflectiveOperationException | RuntimeException failure) {
+      if (warnedImpulseReset.compareAndSet(false, true))
+        plugin
+            .getLogger()
+            .warning("Could not clear the Folia chorus teleport's fall impulse: " + failure);
+    }
+  }
+
+  // Bukkit can reset the reported fall distance. Native impulse grace has its own lifecycle.
+  private static final class ImpulseReset {
+    private static final ClassValue<Method> METHOD =
+        new ClassValue<Method>() {
+          @Override
+          protected Method computeValue(Class<?> type) {
+            return Reflector.getMethod(type, "resetCurrentImpulseContext", 0);
+          }
+        };
   }
 
   private static boolean fromNativeConsumption(boolean teleport) {
@@ -412,8 +505,42 @@ public class ModuleChorusFruit extends OCMModule {
     return false;
   }
 
-  private static boolean isChunkLoaded(Location location) {
-    return location.getWorld().isChunkLoaded(location.getBlockX() >> 4, location.getBlockZ() >> 4);
+  private static final class Landing {
+    static boolean chunksAvailable(World world, BoundingBox bounds, boolean requireOwner) {
+      // The collision query also visits neighbouring blocks and nearby hard-colliding entities.
+      final int minX = (NumberConversions.floor(bounds.getMinX()) - 2) >> 4;
+      final int maxX = (NumberConversions.floor(bounds.getMaxX()) + 2) >> 4;
+      final int minZ = (NumberConversions.floor(bounds.getMinZ()) - 2) >> 4;
+      final int maxZ = (NumberConversions.floor(bounds.getMaxZ()) + 2) >> 4;
+      if (requireOwner && !Bukkit.isOwnedByCurrentRegion(world, minX, minZ, maxX, maxZ))
+        return false;
+      for (int x = minX; x <= maxX; ++x) {
+        for (int z = minZ; z <= maxZ; ++z) {
+          if (!world.isChunkLoaded(x, z)) return false;
+        }
+      }
+      return true;
+    }
+
+    static boolean canStand(Location target, BoundingBox bounds) {
+      final World world = target.getWorld();
+      if (!chunksAvailable(world, bounds, true)
+          || bounds.getMinY() <= world.getMinHeight()
+          || bounds.getMaxY() > world.getMaxHeight()
+          || world.hasCollisionsIn(bounds)
+          || !world
+              .getType(target.getBlockX(), target.getBlockY() - 1, target.getBlockZ())
+              .isSolid()) return false;
+      // Like the native liquid check, inspect every block cell overlapping the player volume.
+      for (int x = NumberConversions.floor(bounds.getMinX()); x < bounds.getMaxX(); ++x) {
+        for (int y = NumberConversions.floor(bounds.getMinY()); y < bounds.getMaxY(); ++y) {
+          for (int z = NumberConversions.floor(bounds.getMinZ()); z < bounds.getMaxZ(); ++z) {
+            if (world.getFluidData(x, y, z).getFluidType() != Fluid.EMPTY) return false;
+          }
+        }
+      }
+      return true;
+    }
   }
 
   // The directional visual was added after the entity effect. Resolve it only on Folia.

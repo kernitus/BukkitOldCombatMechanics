@@ -139,6 +139,11 @@ public class ModulePlayerKnockback extends OCMModule {
       if (!isEnabled(damagee)) return;
     }
 
+    if (event.getCause() == EntityDamageEvent.DamageCause.PROJECTILE
+        && event instanceof EntityDamageByEntityEvent
+        && ArrowKnockbackCompat.keepNativeArrowResistance(
+            ((EntityDamageByEntityEvent) event).getDamager())) return;
+
     final AttributeInstance attribute =
         knockbackResistanceAttribute == null
             ? null

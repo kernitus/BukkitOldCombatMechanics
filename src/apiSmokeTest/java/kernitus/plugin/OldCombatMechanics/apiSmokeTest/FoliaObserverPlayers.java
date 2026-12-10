@@ -23,10 +23,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -37,6 +39,7 @@ import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.api.OldCombatMechanicsAPI;
 import kernitus.plugin.OldCombatMechanics.api.PlayerModuleOverride;
 import kernitus.plugin.OldCombatMechanics.apiSmokeTest.FoliaObserver.Fight;
+import kernitus.plugin.OldCombatMechanics.apiSmokeTest.FoliaObserverChorusFixtures.Landings;
 import kernitus.plugin.OldCombatMechanics.module.ModuleChorusFruit;
 import kernitus.plugin.OldCombatMechanics.module.ModuleGoldenApple;
 import kernitus.plugin.OldCombatMechanics.module.ModuleSwordBlocking;
@@ -54,6 +57,7 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.attribute.Attribute;
 import org.bukkit.attribute.AttributeInstance;
+import org.bukkit.attribute.AttributeModifier;
 import org.bukkit.block.BlockFace;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.damage.DamageSource;
@@ -95,14 +99,21 @@ final class FoliaObserverPlayers implements Listener {
   private static final double ORIGINAL_SPEED = 9.0;
   private static final String OLD_KNOCKBACK = "old-player-knockback";
   private final FoliaObserver plugin;
+  private final AttributeModifier remoteArrowResistance;
   private final CompletableFuture<Player> lowPlayer = new CompletableFuture<>();
   private final CompletableFuture<Player> highPlayer = new CompletableFuture<>();
   private final CountDownLatch firstSnapshotObserved = new CountDownLatch(1);
   private volatile RemoteArrow remoteArrow;
   private String netherModeset;
+  private double nativeChorusFallDamage;
 
   FoliaObserverPlayers(FoliaObserver plugin) {
     this.plugin = plugin;
+    this.remoteArrowResistance =
+        new AttributeModifier(
+            new NamespacedKey(plugin, "remote_arrow_resistance"),
+            0.5,
+            AttributeModifier.Operation.ADD_NUMBER);
   }
 
   @EventHandler(priority = EventPriority.MONITOR)
@@ -196,6 +207,7 @@ final class FoliaObserverPlayers implements Listener {
     ocm.getConfig().set("disabled_modules", disabled);
     ocm.getConfig().set("attack-range.max-range", OCM_RANGE);
     ocm.getConfig().set(OLD_KNOCKBACK + ".knockback-horizontal", 1.4);
+    ocm.getConfig().set(OLD_KNOCKBACK + ".enable-knockback-resistance", false);
     ocm.getConfig().set("chorus-fruit.max-teleportation-distance", 5000.0);
     ocm.getConfig().set("disable-attack-cooldown.generic-attack-speed", RELOADED_SPEED);
     ocm.getConfig().set("old-golden-apples.cooldown.normal", 30);
@@ -289,6 +301,7 @@ final class FoliaObserverPlayers implements Listener {
             ignored ->
                 await(player, p -> p.hasCooldown(Material.GOLDEN_APPLE) && hasReloadedSettings(p)))
         .thenCompose(ignored -> once(player, () -> testLegacyShieldReload(ocm, player, offhand)))
+        .thenCompose(ignored -> testShieldDeathVetoDuringReload(ocm, player, offhand))
         .whenComplete((ignored, failure) -> restoreClock.run());
   }
 
@@ -351,24 +364,31 @@ final class FoliaObserverPlayers implements Listener {
         offhand,
         temporaryShield -> {
           final ItemStack foreignShield = new ItemStack(Material.SHIELD);
-          final List<ItemStack> drops =
-              new ArrayList<>(Arrays.asList(foreignShield, temporaryShield));
-          final PlayerDeathEvent death =
-              new PlayerDeathEvent(
-                  player,
-                  DamageSource.builder(DamageType.GENERIC).build(),
-                  drops,
-                  0,
-                  0,
-                  0,
-                  0,
-                  Component.empty(),
-                  false);
+          final PlayerDeathEvent death = shieldDeathEvent(player, foreignShield, temporaryShield);
           death.setKeepInventory(false);
           Bukkit.getPluginManager().callEvent(death);
           require(
               death.getDrops().equals(Arrays.asList(foreignShield, offhand)),
               "Death drops did not replace only the temporary shield with the original offhand");
+        });
+    withPendingShieldRestore(
+        ocm,
+        player,
+        offhand,
+        temporaryShield -> {
+          final ItemStack foreignShield = new ItemStack(Material.SHIELD);
+          final PlayerDeathEvent death = shieldDeathEvent(player, foreignShield, temporaryShield);
+          death.setKeepInventory(false);
+          withLateDeathDecision(
+              player,
+              event -> event.setKeepInventory(true),
+              () -> Bukkit.getPluginManager().callEvent(death));
+          require(
+              offhand.equals(player.getInventory().getItemInOffHand()),
+              "The original offhand was lost when a later listener kept the inventory");
+          require(
+              death.getDrops().equals(Collections.singletonList(foreignShield)),
+              "Keeping the inventory published an additional drop from the temporary shield");
         });
     withPendingShieldRestore(
         ocm,
@@ -383,6 +403,71 @@ final class FoliaObserverPlayers implements Listener {
               replacement.equals(player.getInventory().getItemInOffHand()),
               "A pending restore timer overwrote a foreign offhand item");
         });
+  }
+
+  private CompletableFuture<Void> testShieldDeathVetoDuringReload(
+      OCMMain ocm, Player player, ItemStack offhand) {
+    return once(
+            player,
+            () -> {
+              equipTemporaryShield(player, offhand);
+              final double health = player.getHealth();
+              withLateDeathDecision(
+                  player,
+                  event -> {
+                    // Finish the global reload while the native death is still on the owner tick.
+                    reloadCleanupModules(ocm, false);
+                    event.setKeepInventory(false);
+                    event.setReviveHealth(health);
+                    event.setCancelled(true);
+                  },
+                  () -> player.setHealth(0));
+              require(player.getHealth() == health, "The late veto did not revive the player");
+              require(
+                  player.getInventory().getItemInOffHand().getType() == Material.SHIELD,
+                  "The queued restore ran before the owner tick resumed");
+            })
+        .thenCompose(
+            ignored -> await(player, p -> offhand.equals(p.getInventory().getItemInOffHand())))
+        .thenCompose(ignored -> once(player, () -> reloadCleanupModules(ocm, true)));
+  }
+
+  private void withLateDeathDecision(
+      Player player, Consumer<PlayerDeathEvent> decision, Runnable dispatch) {
+    final Listener listener = new Listener() {};
+    final AtomicBoolean handled = new AtomicBoolean();
+    Bukkit.getPluginManager()
+        .registerEvent(
+            PlayerDeathEvent.class,
+            listener,
+            EventPriority.HIGHEST,
+            (registered, raw) -> {
+              final PlayerDeathEvent event = (PlayerDeathEvent) raw;
+              if (event.getEntity() == player) {
+                decision.accept(event);
+                handled.set(true);
+              }
+            },
+            plugin);
+    try {
+      dispatch.run();
+      require(handled.get(), "The later death listener did not complete");
+    } finally {
+      HandlerList.unregisterAll(listener);
+    }
+  }
+
+  private static PlayerDeathEvent shieldDeathEvent(Player player, ItemStack... drops) {
+    return new PlayerDeathEvent(
+        player,
+        DamageSource.builder(DamageType.GENERIC).build(),
+        new ArrayList<>(Arrays.asList(drops)),
+        0,
+        0,
+        0,
+        0,
+        Component.empty(),
+        false);
   }
 
   private static void testTemporaryShieldDurability(Player player, ItemStack offhand) {
@@ -534,7 +619,12 @@ final class FoliaObserverPlayers implements Listener {
     final Player shooter = first.player;
     final Player target = second.player;
     final Location hitPoint = second.origin.clone().add(0.9, 1, -0.7);
-    return once(target, () -> target.setGravity(false))
+    return once(
+            target,
+            () -> {
+              target.setGravity(false);
+              knockbackResistance(target).addTransientModifier(remoteArrowResistance);
+            })
         .thenCompose(ignored -> shot(first, target, hitPoint, api, false, 0))
         .thenCompose(
             plain ->
@@ -542,7 +632,10 @@ final class FoliaObserverPlayers implements Listener {
                     .thenCompose(
                         control -> {
                           final Vector punch = control.motion.clone().subtract(plain.motion);
-                          requireVector(punch, new Vector(0, 0.1, 1.2), "Native Punch II impulse");
+                          requireVector(
+                              punch,
+                              new Vector(0, 0.1, 0.6),
+                              "Native Punch II impulse with resistance");
                           return shot(first, target, hitPoint, api, true, 2)
                               .thenAccept(candidate -> compareRemoteArrows(control, candidate));
                         }))
@@ -555,6 +648,7 @@ final class FoliaObserverPlayers implements Listener {
                         () -> {
                           target.setGravity(true);
                           target.setVelocity(new Vector());
+                          knockbackResistance(target).removeModifier(remoteArrowResistance);
                           api.clearModuleOverrideForPlayer(target, OLD_KNOCKBACK);
                         })));
   }
@@ -683,11 +777,20 @@ final class FoliaObserverPlayers implements Listener {
       require(
           Bukkit.isOwnedByCurrentRegion(shot.target), "Arrow retired outside the target region");
       require(!shot.knockback.isEmpty(), "Arrow did not dispatch knockback");
+      final AttributeInstance resistance = knockbackResistance(shot.target);
+      require(
+          remoteArrowResistance.equals(resistance.getModifier(remoteArrowResistance.getKey()))
+              && resistance.getValue() == 0.5,
+          "A remote arrow changed the target's knockback resistance modifier");
       shot.motion = shot.target.getVelocity();
       shot.result.complete(shot);
     } catch (Throwable failure) {
       shot.result.completeExceptionally(failure);
     }
+  }
+
+  private static AttributeInstance knockbackResistance(Player player) {
+    return Objects.requireNonNull(player.getAttribute(Attribute.KNOCKBACK_RESISTANCE));
   }
 
   private void compareRemoteArrows(RemoteArrow control, RemoteArrow candidate) {
@@ -731,16 +834,43 @@ final class FoliaObserverPlayers implements Listener {
   CompletableFuture<Void> testChorusFruit(Fight first, Fight second) {
     final Player player = first.player;
     final Location start = first.origin.clone().add(1, 0, -1);
+    final Location nativeStart = first.origin.clone().add(0, 9, 0);
     final Location candidate = second.origin.clone().add(3, 0, 3);
-    return teleport(second.player, start.clone().add(3, 0, -2))
+    final Landings landings = new Landings(first.origin);
+    return setChorusDistance(8)
+        .thenCompose(ignored -> teleport(player, nativeStart))
+        .thenCompose(
+            ignored ->
+                once(
+                    player,
+                    () ->
+                        nativeChorusFallDamage =
+                            FoliaObserverChorusFixtures.nativeChorusFallDamage(player)))
+        .thenCompose(ignored -> setChorusDistance(0))
+        .thenCompose(ignored -> teleport(player, nativeStart))
+        .thenCompose(
+            ignored ->
+                once(player, () -> FoliaObserverChorusFixtures.verifyZeroDistance(plugin, player)))
+        .thenCompose(ignored -> setChorusDistance(5000))
+        .thenCompose(ignored -> teleport(player, start))
+        .thenCompose(ignored -> teleport(second.player, start.clone().add(3, 0, -2)))
+        .thenCompose(ignored -> landings.prepare(plugin))
         .thenCompose(
             ignored ->
                 withPendingChorusSearch(
                     player,
                     candidate,
-                    this::walkOneStep,
+                    p ->
+                        walkOneStep(p)
+                            .thenCompose(
+                                moved ->
+                                    once(p, () -> FoliaObserverChorusFixtures.armFallImpulse(p))),
                     redirectedChorusDestination(candidate),
-                    ChorusDecision.ALLOW))
+                    ChorusDecision.ALLOW,
+                    landings))
+        .thenCompose(ignored -> landings.restore(plugin))
+        .thenCompose(ignored -> teleport(player, start))
+        .thenCompose(ignored -> testChorusGrowth(player, start, candidate))
         .thenCompose(ignored -> teleport(player, start))
         .thenCompose(ignored -> testOriginalChorusVeto(player, start, candidate))
         .thenCompose(
@@ -750,7 +880,22 @@ final class FoliaObserverPlayers implements Listener {
                     candidate,
                     p -> CompletableFuture.completedFuture(null),
                     start,
-                    ChorusDecision.VETO_DESTINATION));
+                    ChorusDecision.VETO_DESTINATION,
+                    null));
+  }
+
+  private CompletableFuture<Void> setChorusDistance(double distance) {
+    final CompletableFuture<Void> configured = new CompletableFuture<>();
+    Bukkit.getGlobalRegionScheduler()
+        .execute(
+            plugin,
+            () -> {
+              JavaPlugin.getPlugin(OCMMain.class)
+                  .getConfig()
+                  .set("chorus-fruit.max-teleportation-distance", distance);
+              configured.complete(null);
+            });
+    return configured;
   }
 
   CompletableFuture<Void> testSupersededChorusFruit(Fight first, Fight second) {
@@ -766,7 +911,8 @@ final class FoliaObserverPlayers implements Listener {
                     candidate,
                     p -> teleport(p, newerDestination),
                     newerDestination,
-                    ChorusDecision.SUPERSEDE))
+                    ChorusDecision.SUPERSEDE,
+                    null))
         .thenCompose(ignored -> teleport(second.player, second.origin.clone().add(0.9, 0, -0.7)));
   }
 
@@ -796,12 +942,89 @@ final class FoliaObserverPlayers implements Listener {
         .whenComplete((ignored, failure) -> probe.close());
   }
 
+  private CompletableFuture<Void> testChorusGrowth(
+      Player player, Location source, Location candidate) {
+    final ModuleChorusFruit module = chorusModule();
+    final Map<?, ?> searches = pendingChorusSearches(module);
+    final Location fallback = source.clone().add(2, 0, 2);
+    final FoliaObserverChorusFixtures.GrowthProbe probe =
+        new FoliaObserverChorusFixtures.GrowthProbe(player, fallback);
+    final AtomicInteger samples = new AtomicInteger();
+    final CompletableFuture<Void> enlarged = new CompletableFuture<>();
+    final CompletableFuture<Runnable> restoreScale = new CompletableFuture<>();
+    final CompletableFuture<Runnable> restoreSampler = new CompletableFuture<>();
+    return once(
+            player,
+            () -> {
+              Bukkit.getPluginManager().registerEvents(probe, plugin);
+              final AttributeInstance scale =
+                  Objects.requireNonNull(player.getAttribute(Attribute.SCALE));
+              final double initialScale = scale.getBaseValue();
+              final double initialWidth = player.getWidth();
+              restoreScale.complete(
+                  () -> {
+                    scale.setBaseValue(initialScale);
+                    FoliaObserverChorusFixtures.refreshDimensions(player);
+                  });
+              restoreSampler.complete(
+                  replaceChorusSampler(
+                      module,
+                      (origin, distance) -> {
+                        if (samples.getAndIncrement() == 0) {
+                          try {
+                            require(
+                                Bukkit.isOwnedByCurrentRegion(player),
+                                "First sample left its source");
+                            scale.setBaseValue(initialScale * 2);
+                            FoliaObserverChorusFixtures.refreshDimensions(player);
+                            require(player.getWidth() > initialWidth, "Player width did not grow");
+                            enlarged.complete(null);
+                          } catch (RuntimeException | AssertionError failure) {
+                            enlarged.completeExceptionally(failure);
+                          }
+                        }
+                        return candidate.clone();
+                      }));
+              eatChorusFruit(player);
+            })
+        .thenCompose(ignored -> enlarged)
+        .thenCompose(
+            ignored ->
+                await(
+                    player,
+                    p -> {
+                      if (searches.containsKey(p.getUniqueId())) return false;
+                      require(samples.get() == 1, "The original candidate should have been clear");
+                      require(
+                          p.getLocation().distanceSquared(fallback) < 0.0001,
+                          "Growth failed to select the fallback");
+                      probe.verify();
+                      return true;
+                    }))
+        .handle(
+            (ignored, failure) ->
+                once(
+                        player,
+                        () -> {
+                          restoreScale.getNow(() -> {}).run();
+                          restoreSampler.getNow(() -> {}).run();
+                          HandlerList.unregisterAll(probe);
+                        })
+                    .thenApply(
+                        cleaned -> {
+                          if (failure != null) throw new CompletionException(failure);
+                          return (Void) null;
+                        }))
+        .thenCompose(Function.identity());
+  }
+
   private CompletableFuture<Void> withPendingChorusSearch(
       Player player,
       Location candidate,
       Function<Player, CompletableFuture<Void>> action,
       Location expectedDestination,
-      ChorusDecision decision) {
+      ChorusDecision decision,
+      Landings landings) {
     final ModuleChorusFruit module = chorusModule();
     final Map<?, ?> searches = pendingChorusSearches(module);
     final ChorusProbe probe = new ChorusProbe(player, candidate, decision);
@@ -848,9 +1071,17 @@ final class FoliaObserverPlayers implements Listener {
                           replaceChorusSampler(
                               module,
                               (origin, distance) -> {
-                                if (decision == ChorusDecision.ALLOW
-                                    && probe.samples.getAndIncrement() == 0) {
-                                  return probe.unloadedCandidate.clone();
+                                if (landings != null) {
+                                  switch (probe.samples.getAndIncrement()) {
+                                    case 0:
+                                      return probe.unloadedCandidate.clone();
+                                    case 1:
+                                      return landings.wall.clone();
+                                    case 2:
+                                      return landings.waterlogged.clone();
+                                    default:
+                                      break;
+                                  }
                                 }
                                 sampled.complete(null);
                                 return candidate.clone();
@@ -887,8 +1118,24 @@ final class FoliaObserverPlayers implements Listener {
                         "Unexpected final location after chorus decision " + decision);
                     if (decision == ChorusDecision.ALLOW) {
                       requireChorusFallDistance(player, 0.0f);
+                      require(
+                          !FoliaObserverChorusFixtures.hasFallImpulse(player),
+                          "Successful deferred chorus retained the fall impulse");
+                      final double deferredDamage = FoliaObserverChorusFixtures.land(player);
+                      require(
+                          Math.abs(deferredDamage - nativeChorusFallDamage) < 0.001,
+                          "Deferred chorus landing damage "
+                              + deferredDamage
+                              + " differed from native "
+                              + nativeChorusFallDamage);
                     } else if (decision == ChorusDecision.VETO_DESTINATION) {
                       requireChorusFallDistance(player, CHORUS_FALL_DISTANCE);
+                      require(
+                          FoliaObserverChorusFixtures.hasFallImpulse(player),
+                          "A vetoed chorus destination cleared the fall impulse");
+                      require(
+                          FoliaObserverChorusFixtures.land(player) == 0,
+                          "A vetoed chorus destination lost the native impulse's fall protection");
                     }
                     return true;
                   });
@@ -1144,7 +1391,9 @@ final class FoliaObserverPlayers implements Listener {
       require(
           !unloadedCandidateIsLoaded() && unexpectedChunkLoads.get() == 0,
           "Chorus search loaded an unloaded candidate chunk");
-      if (allowed) require(samples.get() == 2, "Chorus did not skip the first unloaded candidate");
+      if (allowed)
+        require(
+            samples.get() == 4, "Chorus did not skip unloaded, wall and waterlogged candidates");
     }
 
     void close() {
@@ -1192,9 +1441,8 @@ final class FoliaObserverPlayers implements Listener {
 
   private static void eatChorusFruit(Player player) {
     player.setFallDistance(CHORUS_FALL_DISTANCE);
-    player.getInventory().setItemInOffHand(new ItemStack(Material.CHORUS_FRUIT));
-    player.startUsingItem(EquipmentSlot.OFF_HAND);
-    player.completeUsingActiveItem();
+    FoliaObserverChorusFixtures.armFallImpulse(player);
+    FoliaObserverChorusFixtures.consume(player, new ItemStack(Material.CHORUS_FRUIT));
   }
 
   private static void requireChorusFallDistance(Player player, float expected) {

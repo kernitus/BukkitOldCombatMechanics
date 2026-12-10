@@ -27,14 +27,17 @@ public class ModuleAttackFrequency extends OCMModule {
 
   public ModuleAttackFrequency(OCMMain plugin) {
     super(plugin, "attack-frequency");
-    reload();
+    readDelays();
+  }
+
+  private void readDelays() {
+    playerDelay = module().getInt("playerDelay");
+    mobDelay = module().getInt("mobDelay");
   }
 
   @Override
   public void reload() {
-    playerDelay = module().getInt("playerDelay");
-    mobDelay = module().getInt("mobDelay");
-
+    readDelays();
     RegionTasks.forEachLivingEntity(
         plugin,
         entity -> {

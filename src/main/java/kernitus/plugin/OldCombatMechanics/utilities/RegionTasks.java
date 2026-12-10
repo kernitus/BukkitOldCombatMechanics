@@ -140,7 +140,7 @@ public final class RegionTasks {
                 chunk.getZ(),
                 () -> {
                   // A chunk can unload between the snapshot and this callback. Do not reload it.
-                  if (!chunk.isLoaded() || !chunk.isEntitiesLoaded()) return;
+                  if (!plugin.isEnabled() || !chunk.isLoaded() || !chunk.isEntitiesLoaded()) return;
                   for (Entity entity : chunk.getEntities()) {
                     if (entity instanceof LivingEntity) action.accept((LivingEntity) entity);
                   }

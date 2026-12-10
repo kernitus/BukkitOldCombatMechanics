@@ -60,6 +60,7 @@ public class ModuleSwordBlocking extends OCMModule {
   private Method itemMetaGetPersistentDataContainer;
   private Method persistentDataContainerSet;
   private Method persistentDataContainerHas;
+  private volatile boolean directUnbreakableUnavailable;
   private static final long ENTITY_INTERACTION_DEDUPE_WINDOW_NANOS = 75_000_000L;
   private static final long ENTITY_INTERACTION_PRUNE_INTERVAL_NANOS = 250_000_000L;
   private static final int ENTITY_INTERACTION_FORCE_PRUNE_SIZE = 128;
@@ -364,10 +365,12 @@ public class ModuleSwordBlocking extends OCMModule {
 
     if (!isPlayerBlocking(player)) {
       if (hasShield(inventory)) return;
+      final ItemStack temporaryShield = createTemporaryLegacyShield();
+      if (temporaryShield == null) return;
       debug("Storing " + offHandItem, player);
       storedItems.put(id, offHandItem);
 
-      inventory.setItemInOffHand(createTemporaryLegacyShield());
+      inventory.setItemInOffHand(temporaryShield);
       legacyStates.put(
           id,
           new LegacySwordBlockState(
@@ -425,14 +428,42 @@ public class ModuleSwordBlocking extends OCMModule {
 
   private ItemStack createTemporaryLegacyShield() {
     final ItemStack shield = new ItemStack(Material.SHIELD);
-    if (RegionTasks.isFolia()) {
-      // The restore checks ownership of the equipped shield. Native durability must leave it there.
-      final ItemMeta meta = shield.getItemMeta();
-      meta.setUnbreakable(true);
-      shield.setItemMeta(meta);
-    }
+    // The restore checks ownership of the equipped shield. Native durability must leave it there.
+    final ItemMeta meta = shield.getItemMeta();
+    if (meta == null || !makeUnbreakable(meta) || !shield.setItemMeta(meta)) return null;
     markTemporaryLegacyShield(shield);
     return shield;
+  }
+
+  private boolean makeUnbreakable(ItemMeta meta) {
+    if (!directUnbreakableUnavailable) {
+      try {
+        meta.setUnbreakable(true);
+        return true;
+      } catch (NoSuchMethodError | AbstractMethodError unavailable) {
+        directUnbreakableUnavailable = true;
+      }
+    }
+    return LegacyUnbreakable.apply(meta);
+  }
+
+  private static final class LegacyUnbreakable {
+    // The public 1.9 API exposes this through ItemMeta.Spigot, absent on modern servers.
+    private static final Method SPIGOT_META = Reflector.getMethod(ItemMeta.class, "spigot", 0);
+    private static final Method SET_UNBREAKABLE =
+        SPIGOT_META == null
+            ? null
+            : Reflector.getMethod(SPIGOT_META.getReturnType(), "setUnbreakable", "boolean");
+
+    static boolean apply(ItemMeta meta) {
+      if (SET_UNBREAKABLE == null) return false;
+      try {
+        SET_UNBREAKABLE.invoke(SPIGOT_META.invoke(meta), true);
+        return true;
+      } catch (ReflectiveOperationException unavailable) {
+        return false;
+      }
+    }
   }
 
   private void markTemporaryLegacyShield(ItemStack item) {
@@ -957,9 +988,19 @@ public class ModuleSwordBlocking extends OCMModule {
 
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onPlayerDeath(PlayerDeathEvent e) {
+      if (!RegionTasks.isFolia()) finishLegacyDeath(e);
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onFoliaDeath(PlayerDeathEvent e) {
+      // Folia consumes the drops as soon as dispatch returns. Reconcile our item here once all
+      // HIGHEST listeners have decided whether the death goes ahead and what it keeps.
+      if (RegionTasks.isFolia()) finishLegacyDeath(e);
+    }
+
+    private void finishLegacyDeath(PlayerDeathEvent e) {
       final Player p = e.getEntity();
       final UUID id = p.getUniqueId();
-      if (RegionTasks.isFolia() && e.isCancelled()) return;
       if (!areItemsStored(id) && !legacyStates.containsKey(id)) return;
       final boolean restoreKeptOffhand = !RegionTasks.isFolia() || ownsLegacyShield(p);
       final boolean hadMarkedTemporaryOffhand =
@@ -975,6 +1016,9 @@ public class ModuleSwordBlocking extends OCMModule {
       }
 
       if (e.getKeepInventory()) {
+        if (RegionTasks.isFolia()) {
+          e.getDrops().removeIf(ModuleSwordBlocking.this::isTemporaryLegacyShieldDrop);
+        }
         if (restoreKeptOffhand) p.getInventory().setItemInOffHand(storedOffhand);
         return;
       }

@@ -12,6 +12,7 @@ import io.kotest.core.test.TestScope
 import io.kotest.matchers.shouldBe
 import kernitus.plugin.OldCombatMechanics.module.ModuleSwordBlocking
 import kernitus.plugin.OldCombatMechanics.utilities.Config
+import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
 import kotlinx.coroutines.delay
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
@@ -461,6 +462,42 @@ class SwordBlockingIntegrationTest :
                 } else {
                     // Paper path: offhand never changed
                     player.inventory.itemInOffHand.type shouldBe originalOffhand.type
+                }
+            }
+        }
+
+        "native shield damage cannot remove the temporary shield or the stored offhand" {
+            withPaperAnimationEnabled(enabled = false) {
+                val original = ItemStack(Material.APPLE, 3)
+                val breakingDamage = Material.SHIELD.maxDurability.toInt() + 1
+
+                fun applyDurabilityDamage() {
+                    try {
+                        player.damageItemStack(EquipmentSlot.OFF_HAND, breakingDamage)
+                    } catch (_: NoSuchMethodError) {
+                        val stack = SwordNativeUseChecks.heldStack(player.inventory.itemInOffHand)
+                        val nativePlayer = player.javaClass.getMethod("getHandle").invoke(player)
+                        val damage = Reflector.getMethod(stack.javaClass, "damage", "int", "EntityLiving")
+                        checkNotNull(damage) { "Missing legacy shield durability method" }
+                            .invoke(stack, breakingDamage, nativePlayer)
+                    }
+                }
+
+                runSync {
+                    SwordNativeUseChecks.stop(player)
+                    player.inventory.setItemInMainHand(ItemStack(Material.DIAMOND_SWORD))
+                    player.inventory.setItemInOffHand(original)
+                    rightClickWithMainHand()
+                    player.inventory.itemInOffHand.type shouldBe Material.SHIELD
+                    val temporaryShield = player.inventory.itemInOffHand.clone()
+                    applyDurabilityDamage()
+                    player.inventory.itemInOffHand shouldBe temporaryShield
+                    forceRestoreViaHotbarChange()
+                    player.inventory.itemInOffHand shouldBe original
+
+                    player.inventory.setItemInOffHand(ItemStack(Material.SHIELD))
+                    applyDurabilityDamage()
+                    player.inventory.itemInOffHand.amount shouldBe 0
                 }
             }
         }

@@ -21,6 +21,7 @@ import org.bukkit.event.entity.EntityEvent
 import org.bukkit.util.Vector
 import java.lang.reflect.Method
 import java.util.Collections
+import java.util.UUID
 import java.util.WeakHashMap
 
 /** Optional event types stay behind a cached bridge so legacy servers can load the module. */
@@ -29,6 +30,28 @@ class ArrowKnockbackCompat(
     private val module: ModulePlayerKnockback,
 ) {
     companion object {
+        /** Keep native resistance when an attributed Folia shooter is outside the victim's region. */
+        @JvmStatic
+        fun keepNativeArrowResistance(source: Entity): Boolean {
+            if (!RegionTasks.isFolia() || source !is Projectile || !isArrow(source)) return false
+            if (!RegionTasks.owns(source)) return true
+            return try {
+                val owner = source.ownerUniqueId ?: return false
+                localShooter(source, owner) == null
+            } catch (_: NoSuchMethodError) {
+                true
+            }
+        }
+
+        private fun isArrow(projectile: Projectile): Boolean =
+            // AbstractArrow is absent from legacy APIs; these native entity types are stable.
+            projectile.type.name == "ARROW" || projectile.type.name == "SPECTRAL_ARROW"
+
+        private fun localShooter(
+            arrow: Projectile,
+            owner: UUID,
+        ): Entity? = arrow.world.getEntity(owner)?.takeIf(RegionTasks::owns)
+
         /** Native player attacks expose their pre-hit vector in PlayerVelocityEvent. */
         @JvmStatic
         fun immediateMeleeVelocity(): Boolean =
@@ -118,8 +141,7 @@ class ArrowKnockbackCompat(
         val damage = victim.lastDamageCause as? EntityDamageByEntityEvent ?: return null
         val arrow = damage.damager as? Projectile ?: return null
         if (!RegionTasks.owns(arrow)) return null
-        // AbstractArrow is absent from legacy APIs; these native entity types are stable.
-        if (arrow.type.name != "ARROW" && arrow.type.name != "SPECTRAL_ARROW") return null
+        if (!isArrow(arrow)) return null
         if (damage.isCancelled || damage.cause != org.bukkit.event.entity.EntityDamageEvent.DamageCause.PROJECTILE ||
             (source != arrow && source != shooter(arrow))
         ) {
@@ -150,7 +172,7 @@ class ArrowKnockbackCompat(
         // identity, then require ownership before reading any state from its entity.
         return try {
             val id = arrow.ownerUniqueId ?: return null
-            arrow.world.getEntity(id)?.takeIf(RegionTasks::owns)
+            localShooter(arrow, id)
         } catch (_: NoSuchMethodError) {
             null
         }
