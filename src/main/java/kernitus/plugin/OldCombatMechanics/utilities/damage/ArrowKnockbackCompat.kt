@@ -237,18 +237,31 @@ class ArrowKnockbackCompat(
             val applied = corrected.remove(arrow)
             if (cancelled || !applied) return
         }
-        if (Thread.currentThread().stackTrace.none {
-                it.className.startsWith("net.minecraft.") && it.methodName == "knockback" &&
-                    (it.className.endsWith(".EntityLiving") || it.className.endsWith(".LivingEntity"))
-            }
-        ) {
-            return
-        }
+        if (!fromNativeKnockback()) return
         module.observeNativeKnockback(
             victim,
             source,
             if (cancelled) before else hook.outgoing(event, before),
             arrow != null,
         )
+    }
+
+    private fun fromNativeKnockback(): Boolean {
+        val stack = Thread.currentThread().stackTrace
+        var insideListener = false
+        for ((index, frame) in stack.withIndex()) {
+            if (frame.className == "org.bukkit.plugin.RegisteredListener" && frame.methodName == "callEvent") {
+                if (insideListener) return false
+                insideListener = true
+            }
+            if (!frame.className.startsWith("net.minecraft.")) continue
+            if (!frame.className.endsWith(".EntityLiving") && !frame.className.endsWith(".LivingEntity")) return false
+            if (frame.methodName == "knockback") return true
+            // Legacy EntityLiving.a(Entity, float, double, double) dispatches the Paper event directly.
+            val dispatch = stack[index - 1]
+            return frame.methodName == "a" && dispatch.className == Event::class.java.name &&
+                dispatch.methodName == "callEvent"
+        }
+        return false
     }
 }

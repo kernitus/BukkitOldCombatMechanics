@@ -17,6 +17,9 @@ import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.World
+import org.bukkit.block.Block
+import org.bukkit.block.BlockState
 import org.bukkit.entity.Arrow
 import org.bukkit.entity.Player
 import org.bukkit.entity.Projectile
@@ -33,8 +36,11 @@ import org.bukkit.event.player.PlayerVelocityEvent
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.java.JavaPlugin
 import org.bukkit.util.Vector
+import java.util.Random
 import kotlin.coroutines.resume
+import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.sin
 
 /** Real bow charging, release and native arrow collisions. Legacy cases assert native preservation. */
 @Suppress("DEPRECATION")
@@ -52,13 +58,18 @@ class ArrowKnockbackFidelityIntegrationTest :
             runCatching {
                 Class.forName("org.bukkit.event.entity.EntityKnockbackByEntityEvent")
             }.isSuccess
+        // Netherite arrived with proportional resistance. Earlier Paper can expose a knockback hook
+        // while still rolling for base knockback and applying full Punch.
+        val proportionalResistance = Material.matchMaterial("NETHERITE_BOOTS") != null
         lateinit var originalConfig: String
         lateinit var shooterFake: FakePlayer
         lateinit var victimFake: FakePlayer
         lateinit var shooter: Player
         lateinit var victim: Player
+        lateinit var shooterStart: Location
+        lateinit var victimStart: Location
         var tickingChunk: AutoCloseable? = null
-        val blocks = mutableMapOf<org.bukkit.block.Block, Material>()
+        val blocks = mutableListOf<BlockState>()
         val listeners = mutableListOf<Listener>()
         val arrows = mutableListOf<Projectile>()
         val diagnostics = java.io.File(plugin.dataFolder, "arrow-knockback-diagnostics.txt")
@@ -185,29 +196,45 @@ class ArrowKnockbackFidelityIntegrationTest :
             var motion: Vector? = null
             var grounded = false
             var hits = 0
+            var legacyCollision = false
+            var callbackFailure: Throwable? = null
+
+            fun runImpactCallback(action: () -> Unit) {
+                runCatching(action).onFailure { if (callbackFailure == null) callbackFailure = it }
+            }
+
             observe(ProjectileHitEvent::class.java, EventPriority.LOWEST) { event ->
                 if (event.entity == arrow) {
-                    victim.velocity = Vector(0.2, 0.12, -0.1)
-                    collision(arrow)
-                    collisionPosition = victim.location.toVector()
-                    collisionAge = nativeTick()
-                    before = victim.velocity
-                    direction =
-                        victim.location
-                            .toVector()
-                            .subtract(shooter.location.toVector())
-                            .setY(0.0)
-                            .normalize()
-                    motion =
-                        arrow.velocity
-                            .clone()
-                            .setY(0.0)
-                            .normalize()
-                    grounded = victim.isOnGround
-                    diagnostics.appendText(
-                        "collision health=${victim.health} lastDamage=${victim.lastDamage} " +
-                            "immunity=${victim.noDamageTicks} max=${victim.maximumNoDamageTicks}\n",
-                    )
+                    runImpactCallback {
+                        try {
+                            check(event.hitEntity == victim) {
+                                "Native bow arrow hit ${event.hitEntity ?: event.hitBlock} instead of the victim"
+                            }
+                        } catch (_: NoSuchMethodError) {
+                            legacyCollision = true
+                        }
+                        victim.velocity = Vector(0.2, 0.12, -0.1)
+                        collision(arrow)
+                        collisionPosition = victim.location.toVector()
+                        collisionAge = nativeTick()
+                        before = victim.velocity
+                        direction =
+                            victim.location
+                                .toVector()
+                                .subtract(shooter.location.toVector())
+                                .setY(0.0)
+                                .normalize()
+                        motion =
+                            arrow.velocity
+                                .clone()
+                                .setY(0.0)
+                                .normalize()
+                        grounded = victim.isOnGround
+                        diagnostics.appendText(
+                            "collision health=${victim.health} lastDamage=${victim.lastDamage} " +
+                                "immunity=${victim.noDamageTicks} max=${victim.maximumNoDamageTicks}\n",
+                        )
+                    }
                 }
             }
             observe(EntityDamageByEntityEvent::class.java, EventPriority.HIGHEST) { event ->
@@ -257,7 +284,7 @@ class ArrowKnockbackFidelityIntegrationTest :
             observe(removalType, EventPriority.MONITOR) { event ->
                 if ((event as EntityEvent).entity == arrow && before != null) {
                     after = victim.velocity
-                    afterNative()
+                    runImpactCallback(afterNative)
                 }
             }
             observe(PlayerVelocityEvent::class.java, EventPriority.MONITOR) { event ->
@@ -268,12 +295,22 @@ class ArrowKnockbackFidelityIntegrationTest :
             }
             repeat(10) {
                 if (packet == null) ticks(1)
+                callbackFailure?.let { throw it }
                 // Packetless legacy hits are sampled after the first native connection tick.
                 // Its movement can restore the position, so verify elapsed native server ticks directly.
                 if (after == null && packet == null && before != null && arrow.isDead) {
                     sampledTicks = nativeTick() - collisionAge
                     sampledTicks shouldBe 1
                     after = victim.velocity
+                }
+            }
+            if (legacyCollision) {
+                // Paper 1.9 fires one event for blocks and entities without exposing the target.
+                // Check the completed collision for a block before accepting a hit without damage.
+                val handle = arrow.javaClass.getMethod("getHandle").invoke(arrow)
+                val inGround = Reflector.getMethod(handle.javaClass, "isInGround", 0)
+                check(Reflector.invokeMethod<Boolean>(inGround, handle) == false) {
+                    "Native bow arrow hit a block at ${arrow.location} instead of the victim"
                 }
             }
             check(before != null) {
@@ -301,31 +338,89 @@ class ArrowKnockbackFidelityIntegrationTest :
             }
         }
 
+        suspend fun shootWithResistanceRoll(
+            level: Int,
+            roll: Double?,
+        ): Shot {
+            if (roll == null) return shoot(level)
+            // Legacy Paper has no public control for the victim's native knockback roll.
+            val handle = victim.javaClass.getMethod("getHandle").invoke(victim)
+            val entity =
+                generateSequence<Class<*>>(handle.javaClass) { it.superclass }.first {
+                    it.simpleName ==
+                        "Entity"
+                }
+            val field = Reflector.getField(entity, "random")
+            val previous = field.get(handle)
+            var draws = 0
+            val controlled =
+                object : Random(0) {
+                    override fun nextDouble(): Double {
+                        draws++
+                        return roll
+                    }
+                }
+            try {
+                val shot =
+                    shoot(
+                        level,
+                        collision = { field.set(handle, controlled) },
+                        afterNative = { field.set(handle, previous) },
+                    )
+                check(draws > 0) { "The native hit never used the controlled resistance roll" }
+                return shot
+            } finally {
+                field.set(handle, previous)
+            }
+        }
+
+        fun buildShootingLane(world: World) {
+            val floor = world.maxHeight - 16
+            val roof = floor + 5
+            val nearby = world.getNearbyEntities(Location(world, 6.5, floor + 3.0, 7.0), 5.5, 3.0, 6.0)
+            check(nearby.isEmpty()) { "Entities already occupy the arrow test lane: $nearby" }
+            val structure = mutableMapOf<Block, Material>()
+            for (x in 1..11) {
+                for (z in 1..12) {
+                    for (y in floor..roof) {
+                        val block = world.getBlockAt(x, y, z)
+                        check(
+                            block.type == Material.AIR,
+                        ) { "Block ${block.type} already occupies the arrow test lane at ${block.location}" }
+                        when {
+                            y == roof -> structure[block] = Material.GLOWSTONE
+                            y == floor || x == 1 || x == 11 || z == 1 || z == 12 -> structure[block] = Material.STONE
+                        }
+                    }
+                }
+            }
+            // The lit roof excludes hostile spawns while the stone floor retains the measured friction.
+            for ((block, type) in structure) {
+                blocks.add(block.state)
+                block.setType(type, false)
+            }
+            shooterStart = Location(world, 4.5, floor + 1.0, 3.5, 0f, 0f)
+            victimStart = Location(world, 4.5, floor + 1.0, 8.5, 180f, 0f)
+        }
+
         beforeSpec {
             withContext(BukkitMainThreadDispatcher(plugin)) {
                 originalConfig = ocm.config.saveToString()
                 val world = checkNotNull(Bukkit.getWorld("world"))
-                tickingChunk = keepProjectileChunkTicking(world.getChunkAt(0, 0))
-                for (x in -3..8) {
-                    for (z in -3..9) {
-                        val block = world.getBlockAt(x, 99, z)
-                        blocks[block] = block.type
-                        block.type = Material.STONE
-                    }
-                }
                 shooterFake = FakePlayer(plugin)
                 victimFake = FakePlayer(plugin)
-                shooterFake.spawn(Location(world, 0.5, 100.0, 0.5, 0f, 0f))
-                victimFake.spawn(Location(world, 0.5, 100.0, 5.5, 180f, 0f))
+                tickingChunk = keepProjectileChunkTicking(world.getChunkAt(0, 0))
+                buildShootingLane(world)
+                shooterFake.spawn(shooterStart.clone())
+                victimFake.spawn(victimStart.clone())
                 shooter = checkNotNull(Bukkit.getPlayer(shooterFake.uuid))
                 victim = checkNotNull(Bukkit.getPlayer(victimFake.uuid))
                 ticks(80)
                 diagnostics.writeText("server=${Bukkit.getVersion()} correctionHook=$supported directSource=$modern\n")
                 if (!supported) {
                     diagnostics.appendText(
-                        "Absent native knockback hook: eight capability cases omitted " +
-                            "(partial resistance two, event cancellation one, " +
-                            "foreign event edits one, native composition four). " +
+                        "Absent native knockback hook: six capability cases omitted " +
+                            "(event cancellation one, foreign event edits one, native composition four). " +
                             "Native preservation cases remain active.\n",
                     )
                 }
@@ -347,8 +442,8 @@ class ArrowKnockbackFidelityIntegrationTest :
                     player.activePotionEffects.forEach { player.removePotionEffect(it.type) }
                     player.getAttribute(XAttribute.KNOCKBACK_RESISTANCE.get()!!)?.baseValue = 0.0
                 }
-                shooter.teleport(Location(shooter.world, 0.5, 100.0, 0.5, 0f, 0f))
-                victim.teleport(Location(victim.world, 0.5, 100.0, 5.5, 180f, 0f))
+                shooter.teleport(shooterStart)
+                victim.teleport(victimStart)
                 ticks(1)
             }
         }
@@ -362,13 +457,17 @@ class ArrowKnockbackFidelityIntegrationTest :
         }
         afterSpec {
             withContext(BukkitMainThreadDispatcher(plugin)) {
-                shooterFake.removePlayer()
-                victimFake.removePlayer()
-                blocks.forEach { (block, material) -> block.type = material }
-                tickingChunk?.close()
-                ocm.config.loadFromString(originalConfig)
-                ocm.saveConfig()
-                Config.reload()
+                try {
+                    for (player in listOf(shooterFake, victimFake)) {
+                        if (Bukkit.getPlayer(player.uuid) != null) player.removePlayer()
+                    }
+                } finally {
+                    blocks.forEach { it.update(true, false) }
+                    tickingChunk?.close()
+                    ocm.config.loadFromString(originalConfig)
+                    ocm.saveConfig()
+                    Config.reload()
+                }
             }
         }
 
@@ -402,12 +501,12 @@ class ArrowKnockbackFidelityIntegrationTest :
             level: Int,
             resistance: Double = 0.0,
         ): Vector =
-            if (level == 0 || (supported && resistance == 1.0)) {
+            if (level == 0 || (proportionalResistance && resistance == 1.0)) {
                 Vector()
             } else {
                 shot.motion
                     .clone()
-                    .multiply(0.6 * level * (if (supported) 1.0 - resistance else 1.0))
+                    .multiply(0.6 * level * (if (proportionalResistance) 1.0 - resistance else 1.0))
                     .setY(0.1)
             }
 
@@ -483,11 +582,35 @@ class ArrowKnockbackFidelityIntegrationTest :
         }
 
         for (level in listOf(0, 2)) {
-            test("native partial resistance preserves policy and Punch level=$level").config(enabled = supported) {
-                configure(true, resistance = true)
-                victim.getAttribute(XAttribute.KNOCKBACK_RESISTANCE.get()!!)!!.baseValue = 0.5
-                val shot = shoot(level)
-                vector(shot.after, expectedBase(shot, true, 0.5).add(punch(shot, level, 0.5)))
+            val resistance = 0.5
+            val rolls = if (proportionalResistance) listOf(null) else listOf(0.25, 0.75)
+            for (roll in rolls) {
+                val outcome =
+                    if (roll ==
+                        null
+                    ) {
+                        ""
+                    } else if (roll < resistance) {
+                        " with base suppressed"
+                    } else {
+                        " with base applied"
+                    }
+                test("native partial resistance preserves policy and Punch level=$level$outcome") {
+                    configure(true, resistance = true)
+                    victim.getAttribute(XAttribute.KNOCKBACK_RESISTANCE.get()!!)!!.baseValue = resistance
+                    val shot = shootWithResistanceRoll(level, roll)
+                    val suppressed = roll != null && roll < resistance
+                    val base =
+                        if (suppressed) {
+                            shot.before.clone()
+                        } else {
+                            expectedBase(shot, true, if (proportionalResistance) resistance else 0.0)
+                        }
+                    val outgoing = base.add(punch(shot, level, resistance))
+                    shot.hits shouldBe 1
+                    shot.stages.size shouldBe if (supported && !suppressed) 1 else 0
+                    vector(shot.after, if (shot.sampledTicks == 1) movementTick(outgoing, shot.grounded) else outgoing)
+                }
             }
             test("native full resistance preserves host suppression and Punch level=$level") {
                 configure(true, resistance = true)
@@ -496,6 +619,7 @@ class ArrowKnockbackFidelityIntegrationTest :
                 // 1.19 and legacy suppress the base hook; modern zero-force hooks are probed explicitly.
                 val base = if (modern) expectedBase(shot, true, 1.0) else shot.before.clone()
                 val outgoing = base.add(punch(shot, level, 1.0))
+                shot.hits shouldBe 1
                 vector(shot.after, if (shot.sampledTicks == 1) movementTick(outgoing, shot.grounded) else outgoing)
                 if (!modern) shot.stages.size shouldBe 0
             }
@@ -541,8 +665,8 @@ class ArrowKnockbackFidelityIntegrationTest :
                         arrowDamage(it, 1.0)
                     })
                 first.hits shouldBe 1
-                shooter.teleport(Location(shooter.world, 0.5, 100.0, 0.5, 0f, 0f))
-                victim.teleport(Location(victim.world, 0.5, 100.0, 5.5, 180f, 0f))
+                shooter.teleport(shooterStart)
+                victim.teleport(victimStart)
                 victim.velocity = Vector()
                 shooter.velocity = Vector()
                 // Real damage establishes the ordinary immunity window. CraftPlayer's
@@ -566,19 +690,32 @@ class ArrowKnockbackFidelityIntegrationTest :
             }
         }
 
+        fun attackWithZombie(zombie: Zombie) {
+            try {
+                zombie.attack(victim)
+            } catch (_: NoSuchMethodError) {
+                // Paper 1.12 supplies a knockback hook but lacks the Bukkit attack API.
+                val attacker = zombie.javaClass.getMethod("getHandle").invoke(zombie)
+                val target = victim.javaClass.getMethod("getHandle").invoke(victim)
+                val attack = checkNotNull(Reflector.getMethodAssignable(attacker.javaClass, "B", target.javaClass))
+                check(attack.invoke(attacker, target) == true) { "The native zombie attack was rejected" }
+            }
+        }
+
         for (arrowEnabled in listOf(false, true)) {
             test("native same-tick mob melee and arrow enabled=$arrowEnabled compose once")
                 .config(enabled = supported) {
                     configure(true)
                     val zombie = victim.world.spawn(victim.location.clone().add(2.0, 0.0, 0.0), Zombie::class.java)
                     zombie.setAI(false)
-                    var meleeInput: Vector? = null
                     var meleeDesired: Vector? = null
                     var meleeEvents = 0
+                    var meleeTick: Int? = null
                     observe(EntityDamageByEntityEvent::class.java, EventPriority.MONITOR) { event ->
-                        if (event.damager == zombie && event.entity == victim) {
+                        if (event.damager == zombie && event.entity == victim && !event.isCancelled) {
                             meleeEvents++
-                            meleeInput = victim.velocity
+                            meleeTick = nativeTick()
+                            val meleeInput = victim.velocity
                             val direction =
                                 victim.location
                                     .toVector()
@@ -586,8 +723,8 @@ class ArrowKnockbackFidelityIntegrationTest :
                                     .setY(0.0)
                                     .normalize()
                             meleeDesired =
-                                victim.velocity.multiply(0.25).add(direction.multiply(0.7)).also {
-                                    it.y = min(0.6, meleeInput!!.y / 4.0 + 0.3)
+                                meleeInput.clone().multiply(0.25).add(direction.multiply(0.7)).also {
+                                    it.y = min(0.6, meleeInput.y / 4.0 + 0.3)
                                 }
                         }
                     }
@@ -600,34 +737,27 @@ class ArrowKnockbackFidelityIntegrationTest :
                             )
                         }
                         val shot =
-                            shoot(2, collision = {
-                                val handle = zombie.javaClass.getMethod("getHandle").invoke(zombie)
-                                val target = victim.javaClass.getMethod("getHandle").invoke(victim)
-                                val world =
-                                    zombie.world.javaClass
-                                        .getMethod("getHandle")
-                                        .invoke(zombie.world)
-                                val method =
-                                    handle.javaClass.methods.firstOrNull {
-                                        it.name == "doHurtTarget" && it.parameterCount == 2
-                                    }
-                                if (method != null) {
-                                    method.invoke(handle, world, target)
-                                } else {
-                                    handle.javaClass.methods
-                                        .first {
-                                            it.name == "z" && it.parameterCount == 1 &&
-                                                it.parameterTypes[0].isInstance(target)
-                                        }.invoke(handle, target)
-                                }
-                                // Open a fresh native damage window to exercise both base stages in this tick.
-                                victim.noDamageTicks = 0
-                            })
+                            shoot(
+                                2,
+                                collision = {
+                                    checkNotNull(zombie.equipment).clear()
+                                    zombie.fireTicks = 0
+                                    attackWithZombie(zombie)
+                                    // Open a fresh damage window for the arrow's base stage.
+                                    victim.noDamageTicks = 0
+                                },
+                                afterNative = { nativeTick() shouldBe checkNotNull(meleeTick) },
+                            )
                         meleeEvents shouldBe 1
+                        shot.hits shouldBe 1
                         val expected =
                             expectedBase(shot, arrowEnabled, input = checkNotNull(meleeDesired)).add(punch(shot, 2))
                         vector(shot.after, expected)
-                        vector(checkNotNull(shot.packet), movementTick(expected, shot.grounded))
+                        // The tracker can publish before or after the victim moves, depending on the host's tick order.
+                        vector(
+                            checkNotNull(shot.packet),
+                            if (shot.packetMoved) movementTick(expected, shot.grounded) else expected,
+                        )
                     } finally {
                         zombie.remove()
                         PlayerModuleOverrides.setOverride(
@@ -643,24 +773,59 @@ class ArrowKnockbackFidelityIntegrationTest :
                 .config(enabled = supported) {
                     configure(true)
                     var meleeInput: Vector? = null
+                    var meleeDirection: Vector? = null
+                    var meleeYaw: Float? = null
                     var meleeHits = 0
+                    var arrowTick: Int? = null
+                    var inMelee = false
+                    val meleePackets = mutableListOf<Vector>()
                     observe(EntityDamageByEntityEvent::class.java, EventPriority.MONITOR) { event ->
-                        if (event.damager == shooter && event.entity == victim) {
+                        if (event.damager == shooter && event.entity == victim && !event.isCancelled) {
                             meleeInput = victim.velocity
+                            val attackerLocation = shooter.location
+                            meleeDirection =
+                                victim.location
+                                    .toVector()
+                                    .subtract(attackerLocation.toVector())
+                                    .setY(0.0)
+                                    .normalize()
+                            meleeYaw = attackerLocation.yaw
                             meleeHits++
                         }
                     }
+                    observe(PlayerVelocityEvent::class.java, EventPriority.MONITOR) { event ->
+                        if (inMelee && event.player == victim &&
+                            !event.isCancelled
+                        ) {
+                            meleePackets.add(event.velocity.clone())
+                        }
+                    }
                     val shot =
-                        shoot(2, afterNative = {
-                            victim.noDamageTicks = 0
-                            shooter.isSprinting = sprinting
-                            shooter.attack(victim)
-                        })
+                        shoot(
+                            2,
+                            collision = { arrowTick = nativeTick() },
+                            afterNative = {
+                                nativeTick() shouldBe checkNotNull(arrowTick)
+                                victim.noDamageTicks = 0
+                                shooter.isSprinting = sprinting
+                                inMelee = true
+                                try {
+                                    shooterFake.attack(victim)
+                                } finally {
+                                    inMelee = false
+                                }
+                            },
+                        )
                     meleeHits shouldBe 1
+                    shot.hits shouldBe 1
                     vector(checkNotNull(meleeInput), shot.after)
-                    val expected = expectedBase(shot, true, input = shot.after)
-                    if (sprinting) expected.add(Vector(0.0, 0.1, 0.5))
-                    vector(checkNotNull(shot.packet), expected)
+                    val expected =
+                        expectedBase(shot.copy(direction = checkNotNull(meleeDirection)), true, input = shot.after)
+                    if (sprinting) {
+                        val yaw = Math.toRadians(checkNotNull(meleeYaw).toDouble())
+                        expected.add(Vector(-sin(yaw) * 0.5, 0.1, cos(yaw) * 0.5))
+                    }
+                    vector(meleePackets.single(), expected)
                 }
         }
     })
