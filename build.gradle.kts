@@ -186,6 +186,7 @@ dependencies {
     // Java-only API smoke plugin dependencies
     add("apiSmokeTestCompileOnly", sourceSets.main.get().output)
     add("apiSmokeTestCompileOnly", paperApi)
+    add("apiSmokeTestCompileOnly", "io.netty:netty-all:4.0.23.Final")
     add("apiSmokeTestCompileOnly", "com.github.retrooper:packetevents-api:$packetEventsVersion")
 }
 

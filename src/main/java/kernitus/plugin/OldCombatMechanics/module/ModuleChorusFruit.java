@@ -5,6 +5,9 @@
  */
 package kernitus.plugin.OldCombatMechanics.module;
 
+import io.papermc.paper.datacomponent.DataComponentTypes;
+import io.papermc.paper.datacomponent.item.Consumable;
+import io.papermc.paper.datacomponent.item.consumable.ConsumeEffect;
 import java.lang.reflect.Field;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -17,6 +20,8 @@ import kernitus.plugin.OldCombatMechanics.utilities.MathsHelper;
 import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector;
 import org.bukkit.Bukkit;
+import org.bukkit.Effect;
+import org.bukkit.EntityEffect;
 import org.bukkit.GameEvent;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -30,25 +35,28 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.player.PlayerItemConsumeEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
+import org.bukkit.inventory.ItemStack;
 
 /** A module to control chorus fruits. */
 public class ModuleChorusFruit extends OCMModule {
 
   private final ConcurrentHashMap<UUID, Search> searches = new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<UUID, PlayerItemConsumeEvent> chorusConsumptions =
+      new ConcurrentHashMap<>();
   private final AtomicBoolean warnedTeleportSequence = new AtomicBoolean();
-  private final ThreadLocal<PlayerTeleportEvent> destinationDecision = new ThreadLocal<>();
 
   private BiFunction<Location, Double, Location> foliaCandidate =
       (origin, distance) -> candidate(origin, distance, origin.getWorld().getMaxHeight());
 
   public ModuleChorusFruit(OCMMain plugin) {
     super(plugin, "chorus-fruit");
-    plugin.addDisableListener(searches::clear);
+    plugin.addDisableListener(this::reload);
   }
 
   @Override
   public void reload() {
     searches.clear();
+    chorusConsumptions.clear();
   }
 
   @EventHandler
@@ -152,19 +160,47 @@ public class ModuleChorusFruit extends OCMModule {
     return new Location(origin.getWorld(), x, y, z);
   }
 
+  @EventHandler(priority = EventPriority.MONITOR)
+  public void onFoliaConsume(PlayerItemConsumeEvent event) {
+    if (!RegionTasks.isFolia()) return;
+    final Player player = event.getPlayer();
+    final UUID id = player.getUniqueId();
+    final boolean chorusFruit = event.getItem().getType() == Material.CHORUS_FRUIT;
+    if (!chorusFruit && !chorusConsumptions.containsKey(id)) return;
+    final double distance = getMaxTeleportationDistance();
+    if (!(distance > 0) || distance == 8 || !isEnabled(player)) return;
+    if (!fromNativeConsumption(false)) return;
+    if (event.isCancelled() || !chorusFruit) {
+      chorusConsumptions.remove(id);
+      return;
+    }
+
+    // Modern Paper aliases CHORUS_FRUIT to CONSUMABLE_EFFECT for any item. The event's item
+    // is the one the server actually consumes, including replacements supplied by listeners.
+    chorusConsumptions.put(id, event);
+    final Runnable clear = () -> chorusConsumptions.remove(id, event);
+    RegionTasks.later(plugin, player, clear, clear, 1);
+  }
+
   // Folia has no hook between the last cancellable listener and the native move. Defer the move
   // at MONITOR so protection through HIGHEST can veto the original before OCM cancels it.
   @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
   public void onFoliaTeleport(PlayerTeleportEvent event) {
     if (!RegionTasks.isFolia()
-        || event == destinationDecision.get()
         || event.getCause() != PlayerTeleportEvent.TeleportCause.CHORUS_FRUIT) return;
-    Player player = event.getPlayer();
-    double distance = getMaxTeleportationDistance();
+    final Player player = event.getPlayer();
+    final double distance = getMaxTeleportationDistance();
     if (!(distance > 0) || distance == 8 || event.getTo() == null || !isEnabled(player)) return;
+    final PlayerItemConsumeEvent consumption = chorusConsumptions.get(player.getUniqueId());
+    if (consumption == null
+        || consumption.getPlayer() != player
+        || consumption.isCancelled()
+        || consumption.getItem().getType() != Material.CHORUS_FRUIT
+        || !fromNativeConsumption(true)) return;
+    chorusConsumptions.remove(player.getUniqueId(), consumption);
     final Search search;
     try {
-      search = new Search(player, distance);
+      search = new Search(player, distance, consumption.getItem());
     } catch (ReflectiveOperationException | RuntimeException unavailable) {
       if (warnedTeleportSequence.compareAndSet(false, true))
         plugin
@@ -188,15 +224,11 @@ public class ModuleChorusFruit extends OCMModule {
         1);
   }
 
-  @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-  public void onOtherTeleport(PlayerTeleportEvent event) {
-    if (RegionTasks.isFolia() && event != destinationDecision.get())
-      searches.remove(event.getPlayer().getUniqueId());
-  }
-
   @EventHandler
   public void onQuit(PlayerQuitEvent event) {
-    searches.remove(event.getPlayer().getUniqueId());
+    final UUID id = event.getPlayer().getUniqueId();
+    searches.remove(id);
+    chorusConsumptions.remove(id);
   }
 
   /**
@@ -207,15 +239,18 @@ public class ModuleChorusFruit extends OCMModule {
     final Player player;
     final Location origin;
     final double distance;
+    final boolean directionalParticles;
     final Object connection;
     final Field teleportSequence;
     final int expectedSequence;
 
-    Search(Player player, double distance) throws ReflectiveOperationException {
+    Search(Player player, double distance, ItemStack consumedItem)
+        throws ReflectiveOperationException {
       this.player = player;
       this.id = player.getUniqueId();
       this.origin = player.getLocation();
       this.distance = distance;
+      this.directionalParticles = DirectionalParticles.enabled(consumedItem);
       // Folia can teleport a player within a region without a Bukkit event. Its connection
       // advances this sequence for teleports, including corrections, but not for walking.
       final Object handle = player.getClass().getMethod("getHandle").invoke(player);
@@ -225,10 +260,7 @@ public class ModuleChorusFruit extends OCMModule {
       final int sequence = teleportSequence.getInt(connection);
       // When the native connection dispatches this event, cancellation sends exactly one
       // correction back to the source. It uses the same counter as a successful teleport.
-      this.expectedSequence =
-          expectsCancellationCorrection(connectionField.getType())
-              ? (sequence + 1) % Integer.MAX_VALUE
-              : sequence;
+      this.expectedSequence = (sequence + 1) % Integer.MAX_VALUE;
     }
 
     boolean stillAtSource() {
@@ -259,7 +291,7 @@ public class ModuleChorusFruit extends OCMModule {
         return;
       }
       Location target = foliaCandidate.apply(origin, distance);
-      if (!CompatibilityCapabilities.isInsideWorldBorder(target)) {
+      if (!isChunkLoaded(target) || !CompatibilityCapabilities.isInsideWorldBorder(target)) {
         tryNext(remaining - 1, fallback);
         return;
       }
@@ -268,7 +300,7 @@ public class ModuleChorusFruit extends OCMModule {
           target,
           () -> {
             if (!current()) return;
-            if (isSafe(target)) finish(target);
+            if (isChunkLoaded(target) && isSafe(target)) finish(target);
             else tryNext(remaining - 1, fallback);
           });
     }
@@ -289,12 +321,7 @@ public class ModuleChorusFruit extends OCMModule {
       final PlayerTeleportEvent decision =
           new PlayerTeleportEvent(
               player, source.clone(), destination, PlayerTeleportEvent.TeleportCause.CHORUS_FRUIT);
-      destinationDecision.set(decision);
-      try {
-        Bukkit.getPluginManager().callEvent(decision);
-      } finally {
-        destinationDecision.remove();
-      }
+      Bukkit.getPluginManager().callEvent(decision);
       if (decision.isCancelled() || decision.getTo() == null || !canCommit()) {
         discard();
         return;
@@ -304,16 +331,19 @@ public class ModuleChorusFruit extends OCMModule {
       try {
         player
             .teleportAsync(approved, PlayerTeleportEvent.TeleportCause.PLUGIN)
-            .whenComplete(
-                (success, failure) -> {
-                  try {
-                    if (failure != null) reportTeleportFailure(failure);
-                    else if (Boolean.TRUE.equals(success))
-                      RegionTasks.onEntity(
-                          plugin, player, () -> playTeleportEffects(source, player.getLocation()));
-                  } finally {
-                    discard();
-                  }
+            .thenAccept(
+                success -> {
+                  if (!success) discard();
+                  else if (RegionTasks.owns(player)) playTeleportEffects(source);
+                  else
+                    RegionTasks.later(
+                        plugin, player, () -> playTeleportEffects(source), this::discard, 1);
+                })
+            .exceptionally(
+                failure -> {
+                  discard();
+                  reportTeleportFailure(failure);
+                  return null;
                 });
       } catch (IllegalArgumentException | IllegalStateException failure) {
         discard();
@@ -321,30 +351,37 @@ public class ModuleChorusFruit extends OCMModule {
       }
     }
 
-    void playTeleportEffects(Location source, Location destination) {
-      RegionTasks.at(
-          plugin,
-          source,
-          () ->
-              // Folia requires the event's source entity to belong to this region too.
-              source
-                  .getWorld()
-                  .sendGameEvent(
-                      RegionTasks.owns(player) ? player : null,
-                      GameEvent.TELEPORT,
-                      source.toVector()));
-      RegionTasks.at(
-          plugin,
-          destination,
-          () ->
-              destination
-                  .getWorld()
-                  .playSound(
-                      destination,
-                      Sound.ITEM_CHORUS_FRUIT_TELEPORT,
-                      SoundCategory.PLAYERS,
-                      1f,
-                      1f));
+    void playTeleportEffects(Location source) {
+      try {
+        final Location destination = player.getLocation();
+        player.setFallDistance(0);
+        player.playEffect(EntityEffect.TELEPORT_ENDER);
+        destination
+            .getWorld()
+            .playSound(
+                destination, Sound.ITEM_CHORUS_FRUIT_TELEPORT, SoundCategory.PLAYERS, 1f, 1f);
+        RegionTasks.at(plugin, source, () -> playDepartureEffects(source, destination));
+      } catch (RuntimeException failure) {
+        discard();
+        reportTeleportFailure(failure);
+      }
+    }
+
+    void playDepartureEffects(Location source, Location destination) {
+      try {
+        // Folia requires the event's source entity to belong to this region too.
+        source
+            .getWorld()
+            .sendGameEvent(
+                RegionTasks.owns(player) ? player : null, GameEvent.TELEPORT, source.toVector());
+        if (directionalParticles && source.getWorld() == destination.getWorld()) {
+          DirectionalParticles.play(source, destination);
+        }
+      } catch (RuntimeException failure) {
+        reportTeleportFailure(failure);
+      } finally {
+        discard();
+      }
     }
   }
 
@@ -352,17 +389,72 @@ public class ModuleChorusFruit extends OCMModule {
     plugin.getLogger().warning("Could not complete the chorus-fruit teleport: " + failure);
   }
 
-  private static boolean expectsCancellationCorrection(Class<?> connectionType) {
+  private static boolean fromNativeConsumption(boolean teleport) {
     int listeners = 0;
+    boolean connectionTeleport = false;
+    boolean randomEffect = false;
     for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
-      if (frame.getClassName().equals(connectionType.getName())
-          && frame.getMethodName().equals("teleport")) return true;
-      // A nested synthetic teleport event does not send its own connection correction.
-      if (frame.getClassName().equals("org.bukkit.plugin.RegisteredListener")
-          && frame.getMethodName().equals("callEvent")
+      final String owner = frame.getClassName();
+      final String method = frame.getMethodName();
+      // Stop attribution if a Bukkit listener dispatched a different event inside item use.
+      if (owner.equals("org.bukkit.plugin.RegisteredListener")
+          && method.equals("callEvent")
           && ++listeners > 1) return false;
+      if (!owner.startsWith("net.minecraft.")) continue;
+      if (owner.endsWith(".ServerGamePacketListenerImpl") && method.equals("teleport"))
+        connectionTeleport = true;
+      if ((owner.endsWith(".TeleportRandomlyConsumeEffect") && method.equals("apply"))
+          || (owner.endsWith(".ChorusFruitItem") && method.equals("finishUsingItem")))
+        randomEffect = true;
+      if (owner.endsWith(".LivingEntity") && method.equals("completeUsingItem"))
+        return !teleport || (connectionTeleport && randomEffect);
     }
     return false;
+  }
+
+  private static boolean isChunkLoaded(Location location) {
+    return location.getWorld().isChunkLoaded(location.getBlockX() >> 4, location.getBlockZ() >> 4);
+  }
+
+  // The directional visual was added after the entity effect. Resolve it only on Folia.
+  private static final class DirectionalParticles {
+    private static final Effect EFFECT = findEffect();
+
+    private static Effect findEffect() {
+      try {
+        return Effect.valueOf("CONSUME_EFFECT_TELEPORT");
+      } catch (IllegalArgumentException unavailable) {
+        return null;
+      }
+    }
+
+    static boolean enabled(ItemStack item) {
+      if (EFFECT == null) return false;
+      try {
+        final Consumable consumable = item.getData(DataComponentTypes.CONSUMABLE);
+        if (consumable == null) return false;
+        for (ConsumeEffect effect : consumable.consumeEffects()) {
+          if (effect instanceof ConsumeEffect.TeleportRandomly)
+            return ((ConsumeEffect.TeleportRandomly) effect).directionalParticles();
+        }
+      } catch (NoSuchMethodError | NoClassDefFoundError unavailable) {
+        // The entity effect remains available on servers without this data component API.
+      }
+      return false;
+    }
+
+    static void play(Location source, Location destination) {
+      // The level effect uses one byte per block offset, each biased by 127.
+      final int data =
+          packOffset(destination.getBlockX() - source.getBlockX()) << 16
+              | packOffset(destination.getBlockY() - source.getBlockY()) << 8
+              | packOffset(destination.getBlockZ() - source.getBlockZ());
+      source.getWorld().playEffect(source, EFFECT, data, 64);
+    }
+
+    private static int packOffset(int offset) {
+      return Math.max(-127, Math.min(127, offset)) + 127;
+    }
   }
 
   private double getMaxTeleportationDistance() {

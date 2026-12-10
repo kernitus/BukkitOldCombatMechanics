@@ -35,7 +35,7 @@ public class ModuleAttackCooldown extends OCMModule {
 
   private static final double VANILLA_ATTACK_SPEED = 4.0;
 
-  private final Map<UUID, Double> ownedAttackSpeeds = new ConcurrentHashMap<>();
+  private final Map<UUID, OwnedAttackSpeed> ownedAttackSpeeds = new ConcurrentHashMap<>();
   private volatile AttackSpeeds attackSpeeds = new AttackSpeeds(40.0, Collections.emptyMap());
 
   public ModuleAttackCooldown(OCMMain plugin) {
@@ -125,21 +125,36 @@ public class ModuleAttackCooldown extends OCMModule {
 
     final UUID id = player.getUniqueId();
     final double attackSpeed = getConfiguredAttackSpeedBaseValue(mainHand);
-    if (setAttackSpeed(player, attribute, attackSpeed)) {
-      ownedAttackSpeeds.put(id, attackSpeed);
-    } else {
-      final Double previous = ownedAttackSpeeds.get(id);
-      if (previous != null && previous != attackSpeed) ownedAttackSpeeds.remove(id);
+    final OwnedAttackSpeed previous = ownedAttackSpeeds.get(id);
+    final double before = setAttackSpeed(player, attribute, attackSpeed);
+    if (before != attackSpeed) {
+      // Keep the original across OCM writes. A later foreign value starts a new period of
+      // ownership.
+      final double original =
+          previous != null && previous.written == before ? previous.original : before;
+      ownedAttackSpeeds.put(id, new OwnedAttackSpeed(original, attackSpeed));
+    } else if (previous != null && previous.written != before) {
+      ownedAttackSpeeds.remove(id);
     }
   }
 
   private void restoreOwnedAttackSpeed(Player player) {
-    final Double owned = ownedAttackSpeeds.remove(player.getUniqueId());
+    final OwnedAttackSpeed owned = ownedAttackSpeeds.remove(player.getUniqueId());
     if (owned == null) return;
 
     final AttributeInstance attribute = player.getAttribute(XAttribute.ATTACK_SPEED.get());
-    if (attribute != null && attribute.getBaseValue() == owned) {
-      setAttackSpeed(player, attribute, VANILLA_ATTACK_SPEED);
+    if (attribute != null && attribute.getBaseValue() == owned.written) {
+      setAttackSpeed(player, attribute, owned.original);
+    }
+  }
+
+  private static final class OwnedAttackSpeed {
+    final double original;
+    final double written;
+
+    OwnedAttackSpeed(double original, double written) {
+      this.original = original;
+      this.written = written;
     }
   }
 
@@ -201,13 +216,15 @@ public class ModuleAttackCooldown extends OCMModule {
     if (attribute != null) setAttackSpeed(player, attribute, attackSpeed);
   }
 
-  private boolean setAttackSpeed(Player player, AttributeInstance attribute, double attackSpeed) {
+  /** Returns the previous base value so the owning region can restore it later. */
+  private double setAttackSpeed(Player player, AttributeInstance attribute, double attackSpeed) {
     final double baseValue = attribute.getBaseValue();
-    if (baseValue == attackSpeed) return false;
-
-    debug(
-        String.format("Setting attack speed to %.2f (was: %.2f)", attackSpeed, baseValue), player);
-    attribute.setBaseValue(attackSpeed);
-    return true;
+    if (baseValue != attackSpeed) {
+      debug(
+          String.format("Setting attack speed to %.2f (was: %.2f)", attackSpeed, baseValue),
+          player);
+      attribute.setBaseValue(attackSpeed);
+    }
+    return baseValue;
   }
 }

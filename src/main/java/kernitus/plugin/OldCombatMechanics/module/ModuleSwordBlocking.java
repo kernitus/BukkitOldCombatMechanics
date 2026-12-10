@@ -425,6 +425,12 @@ public class ModuleSwordBlocking extends OCMModule {
 
   private ItemStack createTemporaryLegacyShield() {
     final ItemStack shield = new ItemStack(Material.SHIELD);
+    if (RegionTasks.isFolia()) {
+      // The restore checks ownership of the equipped shield. Native durability must leave it there.
+      final ItemMeta meta = shield.getItemMeta();
+      meta.setUnbreakable(true);
+      shield.setItemMeta(meta);
+    }
     markTemporaryLegacyShield(shield);
     return shield;
   }
