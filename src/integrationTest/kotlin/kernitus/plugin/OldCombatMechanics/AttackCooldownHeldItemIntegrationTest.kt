@@ -13,6 +13,7 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.doubles.plusOrMinus
 import io.kotest.matchers.doubles.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
+import kernitus.plugin.OldCombatMechanics.api.OldCombatMechanicsAPI
 import kernitus.plugin.OldCombatMechanics.module.ModuleAttackCooldown
 import kernitus.plugin.OldCombatMechanics.utilities.Config
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage
@@ -329,6 +330,28 @@ class AttackCooldownHeldItemIntegrationTest :
                         Config.reload()
                         currentAttackSpeed(player) shouldBe 7.0
                         Bukkit.getPluginManager().callEvent(PlayerQuitEvent(player, ""))
+                        currentAttackSpeed(player) shouldBe 7.0
+                    }
+                } finally {
+                    cleanup(spawned)
+                }
+            }
+        }
+
+        test("an unrelated module override preserves a later foreign attack speed") {
+            withAttackCooldownConfig(
+                genericAttackSpeed = 12.0,
+                heldItemAttackSpeeds = emptyMap(),
+            ) {
+                val spawned = spawnFake(checkNotNull(Bukkit.getWorld("world")))
+                try {
+                    runSync {
+                        val player = spawned.player
+                        val api = checkNotNull(Bukkit.getServicesManager().load(OldCombatMechanicsAPI::class.java))
+                        fireJoin(player)
+                        currentAttackSpeed(player) shouldBe 12.0
+                        attackSpeedAttribute(player).baseValue = 7.0
+                        api.forceDisableModuleForPlayer(player, "attack-frequency")
                         currentAttackSpeed(player) shouldBe 7.0
                     }
                 } finally {

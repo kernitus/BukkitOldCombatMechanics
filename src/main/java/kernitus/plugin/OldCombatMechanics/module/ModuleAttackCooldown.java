@@ -153,7 +153,7 @@ public class ModuleAttackCooldown extends OCMModule {
 
   @Override
   public void onModesetChange(Player player) {
-    adjustAttackSpeed(player);
+    adjustAttackSpeed(player, player.getInventory().getItemInMainHand(), true);
   }
 
   private double getConfiguredAttackSpeedBaseValue(ItemStack itemStack) {
