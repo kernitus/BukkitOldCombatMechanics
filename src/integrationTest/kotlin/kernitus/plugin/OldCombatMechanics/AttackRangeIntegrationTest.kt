@@ -20,6 +20,11 @@ import org.bukkit.Material
 import org.bukkit.entity.EntityType
 import org.bukkit.entity.Player
 import org.bukkit.entity.Zombie
+import org.bukkit.event.inventory.ClickType
+import org.bukkit.event.inventory.InventoryAction
+import org.bukkit.event.inventory.InventoryClickEvent
+import org.bukkit.event.inventory.InventoryDragEvent
+import org.bukkit.event.inventory.InventoryType
 import org.bukkit.event.player.PlayerDropItemEvent
 import org.bukkit.event.player.PlayerItemHeldEvent
 import org.bukkit.event.player.PlayerSwapHandItemsEvent
@@ -328,6 +333,128 @@ class AttackRangeIntegrationTest :
                         Bukkit.getPluginManager().callEvent(PlayerItemHeldEvent(actors.player, 0, 2))
                         // Other listeners legitimately add sword-blocking data on this real event dispatch.
                         AttackRangeOwnershipChecks.assertClean(checkNotNull(actors.player.inventory.getItem(2)))
+                    }
+                }
+            } finally {
+                cleanup(actors)
+            }
+        }
+
+        fun completeInventoryTransaction(transaction: () -> Unit) {
+            val scheduler = Bukkit.getScheduler()
+            val before = scheduler.pendingTasks.map { it.taskId }.toSet()
+            transaction()
+            scheduler.pendingTasks
+                .filter { it.owner == ocm && it.isSync && it.taskId !in before }
+                .forEach { task ->
+                    try {
+                        (task as Runnable).run()
+                    } finally {
+                        task.cancel()
+                    }
+                }
+        }
+
+        test("attack range follows the selected slot through chest transfers and cursor drags") {
+            if (!requireRangeApi()) return@test
+            val actors = spawnActors()
+            val player = actors.player
+            try {
+                withModuleState(enabled = true) {
+                    runSync {
+                        val chest = Bukkit.createInventory(null, 9)
+                        val view = checkNotNull(player.openInventory(chest))
+                        val held = player.inventory.heldItemSlot
+                        val raw = chest.size + 27 + held
+                        val shift =
+                            InventoryClickEvent(
+                                view,
+                                InventoryType.SlotType.QUICKBAR,
+                                raw,
+                                ClickType.SHIFT_LEFT,
+                                InventoryAction.MOVE_TO_OTHER_INVENTORY,
+                            )
+                        AttackRangeOwnershipChecks.assertRange(player.inventory.itemInMainHand, 6f)
+                        completeInventoryTransaction {
+                            Bukkit.getPluginManager().callEvent(shift)
+                            shift.isCancelled shouldBe false
+                            chest.setItem(0, player.inventory.itemInMainHand)
+                            player.inventory.setItem(held, null)
+                        }
+                        AttackRangeOwnershipChecks.assertClean(checkNotNull(chest.getItem(0)))
+                        player.inventory.itemInMainHand.type shouldBe Material.AIR
+
+                        val sword = ItemStack(Material.DIAMOND_SWORD)
+                        val drag = InventoryDragEvent(view, null, sword, false, mapOf(raw to sword))
+                        completeInventoryTransaction {
+                            Bukkit.getPluginManager().callEvent(drag)
+                            drag.isCancelled shouldBe false
+                            view.setItem(raw, sword)
+                        }
+                        AttackRangeOwnershipChecks.assertRange(player.inventory.itemInMainHand, 6f)
+                        val pickup =
+                            InventoryClickEvent(
+                                view,
+                                InventoryType.SlotType.QUICKBAR,
+                                raw,
+                                ClickType.LEFT,
+                                InventoryAction.PICKUP_ALL,
+                            )
+                        completeInventoryTransaction {
+                            Bukkit.getPluginManager().callEvent(pickup)
+                            pickup.isCancelled shouldBe false
+                            view.setCursor(player.inventory.itemInMainHand)
+                            player.inventory.setItem(held, null)
+                        }
+                        AttackRangeOwnershipChecks.assertClean(checkNotNull(view.cursor))
+                    }
+                }
+            } finally {
+                cleanup(actors)
+            }
+        }
+
+        test("attack range handles number-key swaps with a chest and honours cancellation") {
+            if (!requireRangeApi()) return@test
+            val actors = spawnActors()
+            val player = actors.player
+            try {
+                withModuleState(enabled = true) {
+                    runSync {
+                        val chest = Bukkit.createInventory(null, 9)
+                        val view = checkNotNull(player.openInventory(chest))
+                        val held = player.inventory.heldItemSlot
+                        chest.setItem(0, ItemStack(Material.DIAMOND_SWORD))
+
+                        fun swap() =
+                            InventoryClickEvent(
+                                view,
+                                InventoryType.SlotType.CONTAINER,
+                                0,
+                                ClickType.NUMBER_KEY,
+                                InventoryAction.HOTBAR_SWAP,
+                                held,
+                            )
+
+                        val cancelled = swap()
+                        cancelled.isCancelled = true
+                        completeInventoryTransaction {
+                            Bukkit.getPluginManager().callEvent(cancelled)
+                            cancelled.isCancelled shouldBe true
+                            AttackRangeOwnershipChecks.assertRange(player.inventory.itemInMainHand, 6f)
+                        }
+                        AttackRangeOwnershipChecks.assertRange(player.inventory.itemInMainHand, 6f)
+
+                        val accepted = swap()
+                        completeInventoryTransaction {
+                            Bukkit.getPluginManager().callEvent(accepted)
+                            accepted.isCancelled shouldBe false
+                            val incoming = chest.getItem(0)
+                            chest.setItem(0, player.inventory.itemInMainHand)
+                            player.inventory.setItem(held, incoming)
+                        }
+                        AttackRangeOwnershipChecks.assertClean(checkNotNull(chest.getItem(0)))
+                        AttackRangeOwnershipChecks.assertRange(player.inventory.itemInMainHand, 6f)
                     }
                 }
             } finally {

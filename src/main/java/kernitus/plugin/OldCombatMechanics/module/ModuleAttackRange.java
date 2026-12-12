@@ -18,7 +18,6 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
-import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerItemHeldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -37,6 +36,7 @@ public class ModuleAttackRange extends OCMModule implements Listener {
     "sword", "axe", "pickaxe", "spade", "shovel", "hoe", "trident", "mace"
   };
 
+  private final HeldInventoryUpdates inventoryUpdates;
   private boolean supported;
   private volatile AttackRange settings;
 
@@ -45,7 +45,13 @@ public class ModuleAttackRange extends OCMModule implements Listener {
   public ModuleAttackRange(OCMMain plugin) {
     super(plugin, "attack-range");
     initialiseReflection();
-    registerCleanerListener(plugin);
+    inventoryUpdates =
+        new HeldInventoryUpdates(
+            plugin, player -> true, this::clearComponentOverride, this::reconcileHands);
+    if (supported) {
+      registerCleanerListener(plugin);
+      Bukkit.getPluginManager().registerEvents(inventoryUpdates, plugin);
+    }
     reload();
   }
 
@@ -119,14 +125,13 @@ public class ModuleAttackRange extends OCMModule implements Listener {
   }
 
   public void onSwap(PlayerSwapHandItemsEvent event) {
+    if (!supported) return;
     normaliseSwapEvent(event);
-    reconcileSwapInventory(event.getPlayer());
+    inventoryUpdates.reconcileLater(event.getPlayer());
   }
 
   private void normaliseSwapEvent(PlayerSwapHandItemsEvent event) {
     Player player = event.getPlayer();
-    if (!supported) return;
-
     ItemStack postSwapMainHand = event.getMainHandItem();
     ItemStack postSwapOffHand = event.getOffHandItem();
     clearComponentOverride(postSwapOffHand);
@@ -137,22 +142,9 @@ public class ModuleAttackRange extends OCMModule implements Listener {
     event.setOffHandItem(postSwapOffHand);
   }
 
-  private void reconcileSwapInventory(Player player) {
-    if (!supported) return;
-
-    RegionTasks.later(
-        plugin,
-        player,
-        () -> {
-          if (!player.isOnline()) return;
-
-          ItemStack mainHand = player.getInventory().getItemInMainHand();
-          ItemStack offHand = player.getInventory().getItemInOffHand();
-
-          clearComponentOverride(offHand);
-          applyToItem(player, mainHand);
-        },
-        1L);
+  private void reconcileHands(Player player) {
+    clearComponentOverride(player.getInventory().getItemInOffHand());
+    applyToHeld(player);
   }
 
   private void applyToHeld(Player player) {
@@ -248,11 +240,6 @@ public class ModuleAttackRange extends OCMModule implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onSwap(PlayerSwapHandItemsEvent event) {
       ModuleAttackRange.this.onSwap(event);
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    public void onDrop(PlayerDropItemEvent event) {
-      clearComponentOverride(event.getItemDrop().getItemStack());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
