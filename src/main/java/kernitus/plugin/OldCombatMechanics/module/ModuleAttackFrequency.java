@@ -5,14 +5,21 @@
  */
 package kernitus.plugin.OldCombatMechanics.module;
 
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
+import kernitus.plugin.OldCombatMechanics.utilities.Config;
 import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
 import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.bukkit.event.entity.EntityTeleportEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
@@ -23,11 +30,20 @@ import org.bukkit.event.player.PlayerRespawnEvent;
 public class ModuleAttackFrequency extends OCMModule {
 
   private static final int DEFAULT_DELAY = 20;
+  private final Map<UUID, Delay> playerDelays = new ConcurrentHashMap<>();
   private volatile int playerDelay, mobDelay;
 
   public ModuleAttackFrequency(OCMMain plugin) {
     super(plugin, "attack-frequency");
     readDelays();
+    // Keep cleanup registered while reload changes reach players.
+    Bukkit.getPluginManager()
+        .registerEvent(
+            PlayerQuitEvent.class,
+            new Listener() {},
+            EventPriority.HIGH,
+            (listener, event) -> restorePlayerDelay(((PlayerQuitEvent) event).getPlayer()),
+            plugin);
   }
 
   private void readDelays() {
@@ -42,8 +58,7 @@ public class ModuleAttackFrequency extends OCMModule {
         plugin,
         entity -> {
           if (entity instanceof Player) {
-            entity.setMaximumNoDamageTicks(
-                isEnabled((Player) entity) ? playerDelay : DEFAULT_DELAY);
+            updatePlayerDelay((Player) entity, true);
           } else {
             entity.setMaximumNoDamageTicks(isEnabled(entity.getWorld()) ? mobDelay : DEFAULT_DELAY);
           }
@@ -52,30 +67,66 @@ public class ModuleAttackFrequency extends OCMModule {
 
   @EventHandler
   public void onPlayerJoin(PlayerJoinEvent e) {
-    final Player player = e.getPlayer();
-    if (isEnabled(player)) setDelay(player, playerDelay);
-  }
-
-  @EventHandler
-  public void onPlayerLogout(PlayerQuitEvent e) {
-    setDelay(e.getPlayer(), DEFAULT_DELAY);
+    updatePlayerDelay(e.getPlayer(), true);
   }
 
   @EventHandler
   public void onPlayerChangeWorld(PlayerChangedWorldEvent e) {
-    final Player player = e.getPlayer();
-    setDelay(player, isEnabled(player) ? playerDelay : DEFAULT_DELAY);
+    updatePlayerDelay(e.getPlayer(), true);
   }
 
   @EventHandler
   public void onPlayerRespawn(PlayerRespawnEvent e) {
-    final Player player = e.getPlayer();
-    setDelay(player, isEnabled(player) ? playerDelay : DEFAULT_DELAY);
+    updatePlayerDelay(e.getPlayer(), true);
+  }
+
+  @Override
+  public void onModesetChange(Player player) {
+    updatePlayerDelay(player, false);
+  }
+
+  private void updatePlayerDelay(Player player, boolean reapply) {
+    if (!isEnabled(player)) {
+      restorePlayerDelay(player);
+      return;
+    }
+
+    final UUID id = player.getUniqueId();
+    final Delay previous = playerDelays.get(id);
+    // A modeset or API update can leave this module enabled.
+    if (previous != null && !reapply) return;
+
+    final int live = player.getMaximumNoDamageTicks();
+    final int delay = playerDelay;
+    if (previous != null && previous.written == live && live == delay) return;
+
+    final int original = previous != null && previous.written == live ? previous.original : live;
+    if (live != delay) setDelay(player, delay);
+    playerDelays.put(id, new Delay(original, delay));
+  }
+
+  private void restorePlayerDelay(Player player) {
+    final Delay owned = playerDelays.remove(player.getUniqueId());
+    if (owned != null
+        && owned.original != owned.written
+        && player.getMaximumNoDamageTicks() == owned.written) {
+      setDelay(player, owned.original);
+    }
+  }
+
+  private static final class Delay {
+    final int original;
+    final int written;
+
+    Delay(int original, int written) {
+      this.original = original;
+      this.written = written;
+    }
   }
 
   private void setDelay(Player player, int delay) {
     player.setMaximumNoDamageTicks(delay);
-    debug("Set hit delay to " + delay, player);
+    if (Config.debugEnabled()) debug("Set hit delay to " + delay, player);
   }
 
   @EventHandler

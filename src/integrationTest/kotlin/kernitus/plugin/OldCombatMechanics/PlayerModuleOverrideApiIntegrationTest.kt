@@ -37,6 +37,7 @@ import org.bukkit.plugin.java.JavaPlugin
 class PlayerModuleOverrideApiIntegrationTest :
     FunSpec({
         val testPlugin = JavaPlugin.getPlugin(OCMTestMain::class.java)
+        val ocm = JavaPlugin.getPlugin(OCMMain::class.java)
         val api =
             Bukkit.getServicesManager().getRegistration(OldCombatMechanicsAPI::class.java)?.provider
                 ?: error("OldCombatMechanicsApi service not registered")
@@ -436,6 +437,51 @@ class PlayerModuleOverrideApiIntegrationTest :
 
                 alwaysEnabledModule.isEnabled(player) shouldBe false
                 api.isModuleEnabledForPlayer(player, moduleName) shouldBe false
+            }
+        }
+
+        test("attack frequency applies and restores the player delay when overrides change") {
+            runSync {
+                val moduleName = alwaysEnabledModule.configName
+                val configuredDelay = ocm.config.getInt("attack-frequency.playerDelay")
+                val foreignDelay = configuredDelay + 10
+                api.forceDisableModuleForPlayer(player, moduleName)
+                val originalDelay = player.maximumNoDamageTicks
+
+                try {
+                    player.maximumNoDamageTicks = foreignDelay
+                    api.clearModuleOverrideForPlayer(player, moduleName)
+                    player.maximumNoDamageTicks shouldBe configuredDelay
+
+                    api.forceDisableModuleForPlayer(player, moduleName)
+                    player.maximumNoDamageTicks shouldBe foreignDelay
+                } finally {
+                    api.forceDisableModuleForPlayer(player, moduleName)
+                    player.maximumNoDamageTicks = originalDelay
+                }
+            }
+        }
+
+        test("unrelated override changes preserve a later foreign player delay") {
+            runSync {
+                val moduleName = alwaysEnabledModule.configName
+                val configuredDelay = ocm.config.getInt("attack-frequency.playerDelay")
+                api.forceDisableModuleForPlayer(player, moduleName)
+                val originalDelay = player.maximumNoDamageTicks
+                api.clearModuleOverrideForPlayer(player, moduleName)
+                val foreignDelay = configuredDelay + 10
+
+                try {
+                    player.maximumNoDamageTicks = foreignDelay
+                    api.forceDisableModuleForPlayer(player, modesetModule.configName)
+                    player.maximumNoDamageTicks shouldBe foreignDelay
+
+                    api.forceDisableModuleForPlayer(player, moduleName)
+                    player.maximumNoDamageTicks shouldBe foreignDelay
+                } finally {
+                    api.forceDisableModuleForPlayer(player, moduleName)
+                    player.maximumNoDamageTicks = originalDelay
+                }
             }
         }
 
