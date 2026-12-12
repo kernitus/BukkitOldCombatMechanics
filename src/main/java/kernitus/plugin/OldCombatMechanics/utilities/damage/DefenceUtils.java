@@ -478,6 +478,7 @@ public class DefenceUtils {
                   EntityDamageEvent.DamageCause.FIRE_TICK,
                   EntityDamageEvent.DamageCause.DROWNING,
                   EntityDamageEvent.DamageCause.SUFFOCATION,
+                  EntityDamageEvent.DamageCause.FLY_INTO_WALL,
                   EntityDamageEvent.DamageCause.LAVA,
                   EntityDamageEvent.DamageCause.BLOCK_EXPLOSION,
                   EntityDamageEvent.DamageCause.ENTITY_EXPLOSION,
@@ -490,6 +491,7 @@ public class DefenceUtils {
                   EntityDamageEvent.DamageCause.DRAGON_BREATH);
           addDamageCauseIfPresent(damageCauses, "HOT_FLOOR");
           addDamageCauseIfPresent(damageCauses, "ENTITY_SWEEP_ATTACK");
+          addDamageCauseIfPresent(damageCauses, "CRAMMING");
 
           return damageCauses;
         },

@@ -430,6 +430,8 @@ class OldArmourStrengthModesetIntegrationTest :
             "FIRE_TICK" to -0.8,
             "DROWNING" to -0.8,
             "SUFFOCATION" to -0.8,
+            "FLY_INTO_WALL" to -0.8,
+            "CRAMMING" to -0.8,
             "VOID" to 0.0,
             "STARVATION" to 0.0,
         )) {
