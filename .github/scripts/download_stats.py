@@ -18,7 +18,8 @@ import json
 import os
 import re
 import sys
-from urllib.error import HTTPError, URLError
+from http.client import HTTPException
+from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
@@ -69,6 +70,9 @@ SOURCES = {
 
 class SourceError(Exception):
     """A download source could not be collected."""
+
+
+SOURCE_ERRORS = (OSError, HTTPException, ValueError, KeyError, TypeError, SourceError)
 
 
 def utc_now_iso():
@@ -178,7 +182,7 @@ def fetch_cfwidget_downloads(timeout):
         if value is None:
             raise SourceError("CFWidget response did not include downloads.total")
         return int(value)
-    except (HTTPError, URLError, ValueError, KeyError, TypeError, SourceError):
+    except SOURCE_ERRORS:
         return fetch_bukkitdev_page_downloads(timeout)
 
 
@@ -252,7 +256,7 @@ def fetch_spigot_downloads(timeout):
         if value is None:
             raise SourceError("Spiget response did not include downloads")
         return int(value)
-    except (HTTPError, URLError, ValueError, KeyError, TypeError, SourceError):
+    except SOURCE_ERRORS:
         pass
 
     url = SOURCES["spigot"]["page"].format(resource_id=quote(resource_id, safe=""))
@@ -308,7 +312,7 @@ def collect_source(name, timeout, previous_stats):
             "value": int(value),
             "warning": None,
         }
-    except (HTTPError, URLError, ValueError, KeyError, TypeError, SourceError) as exc:
+    except SOURCE_ERRORS as exc:
         previous = previous_source(previous_stats, name)
         warning = str(exc)
         if previous:
@@ -391,7 +395,7 @@ def main(argv=None):
     previous_warning = None
     try:
         previous_stats = load_previous_stats(args.previous, args.previous_url, timeout=args.timeout)
-    except (HTTPError, URLError, ValueError, OSError) as exc:
+    except (OSError, HTTPException, ValueError) as exc:
         previous_warning = "previous stats unavailable: " + str(exc)
 
     badge, stats = build_outputs(previous_stats, args.timeout)
