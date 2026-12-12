@@ -10,5 +10,5 @@
 ## Crafting
 
 - Apply the configured item restriction to player crafting and to automated crafting on servers exposing the crafter event. For an automated crafter, use the world settings.
-- OCM's enchanted golden apple recipe can remain in the server registry after its module is disabled. Keep the automated crafting check registered in that case. Apply the world's default modeset and the crafting option to the OCM recipe. Honour `no-conflict-mode` and preserve foreign recipes.
+- OCM's enchanted golden apple recipe can remain in the server registry after its module is disabled. Keep both player and automated crafting checks registered in that case. For automated crafting apply the world's default modeset and the crafting option to the OCM recipe. Honour `no-conflict-mode` and preserve foreign recipes.
 - Validate a powered crafter against both allowed and denied recipes. Observe the completed craft and check the remaining ingredients and destination inventory.

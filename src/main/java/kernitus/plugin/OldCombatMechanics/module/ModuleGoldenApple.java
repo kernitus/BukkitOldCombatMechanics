@@ -36,6 +36,7 @@ import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerItemConsumeEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.Recipe;
 import org.bukkit.inventory.ShapedRecipe;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
@@ -59,7 +60,12 @@ public class ModuleGoldenApple extends OCMModule {
           (effect, ignored) -> effect.hasIcon(), (effect, ignored) -> true);
   private static final XMaterial ENCHANTED_GOLDEN_APPLE = XMaterial.ENCHANTED_GOLDEN_APPLE;
   private static final String ENCHANTED_APPLE_RECIPE_KEY = "minecraft";
-  private ShapedRecipe enchantedAppleRecipe;
+  private final ShapedRecipe enchantedAppleRecipe;
+  private volatile boolean registeredAppleRecipe;
+  private final SpigotFunctionChooser<ShapedRecipe, ShapedRecipe, Boolean> ownsAppleRecipe =
+      SpigotFunctionChooser.apiCompatCall(
+          (actual, expected) -> expected.getKey().equals(actual.getKey()),
+          (actual, expected) -> registeredAppleRecipe && matchesLegacyRecipe(actual));
   private final Set<String> warnedUnknownEffectTypes = new HashSet<>();
 
   private volatile Clock clock = Clock.systemUTC();
@@ -73,6 +79,7 @@ public class ModuleGoldenApple extends OCMModule {
 
   public ModuleGoldenApple(OCMMain plugin) {
     super(plugin, "old-golden-apples");
+    enchantedAppleRecipe = createCraftingRecipe();
     INSTANCE = this;
     plugin.addDisableListener(this::clearItemCooldowns);
     // A Folia player can quit after reload unregisters this module and before their next tick.
@@ -84,6 +91,13 @@ public class ModuleGoldenApple extends OCMModule {
             (listener, event) -> onPlayerQuit((PlayerQuitEvent) event),
             plugin);
     // The recipe remains in the server registry when a reload disables this module.
+    Bukkit.getPluginManager()
+        .registerEvent(
+            PrepareItemCraftEvent.class,
+            new Listener() {},
+            EventPriority.HIGH,
+            (listener, event) -> onPrepareItemCraft((PrepareItemCraftEvent) event),
+            plugin);
     if (CompatibilityCapabilities.isBukkitClassAvailable(
         "org.bukkit.event.block.CrafterCraftEvent"))
       Bukkit.getPluginManager().registerEvents(new CrafterListener(), plugin);
@@ -113,19 +127,23 @@ public class ModuleGoldenApple extends OCMModule {
       lastEaten.entrySet().removeIf(entry -> entry.getValue().settings != settings);
     }
 
+    registerCrafting();
+  }
+
+  @SuppressWarnings("deprecation")
+  private ShapedRecipe createCraftingRecipe() {
+    ShapedRecipe recipe;
     try {
-      enchantedAppleRecipe =
+      recipe =
           new ShapedRecipe(
               new NamespacedKey(plugin, ENCHANTED_APPLE_RECIPE_KEY), createEnchantedGoldenApple());
-    } catch (NoClassDefFoundError e) {
-      enchantedAppleRecipe = new ShapedRecipe(createEnchantedGoldenApple());
+    } catch (NoClassDefFoundError | NoSuchMethodError e) {
+      recipe = new ShapedRecipe(createEnchantedGoldenApple());
     }
-    enchantedAppleRecipe
+    return recipe
         .shape("ggg", "gag", "ggg")
         .setIngredient('g', Material.GOLD_BLOCK)
         .setIngredient('a', Material.APPLE);
-
-    registerCrafting();
   }
 
   public static ModuleGoldenApple getInstance() {
@@ -135,8 +153,10 @@ public class ModuleGoldenApple extends OCMModule {
   private void registerCrafting() {
     if (isEnabled() && module().getBoolean("enchanted-golden-apple-crafting")) {
       if (!Bukkit.getRecipesFor(createEnchantedGoldenApple()).isEmpty()) return;
-      Bukkit.addRecipe(enchantedAppleRecipe);
-      debug("Added napple recipe");
+      if (Bukkit.addRecipe(enchantedAppleRecipe)) {
+        registeredAppleRecipe = true;
+        debug("Added napple recipe");
+      }
     }
   }
 
@@ -154,26 +174,37 @@ public class ModuleGoldenApple extends OCMModule {
     }
   }
 
-  @EventHandler(priority = EventPriority.HIGH)
-  public void onPrepareItemCraft(PrepareItemCraftEvent e) {
-    final ItemStack item = e.getInventory().getResult();
-    if (item == null)
-      return; // This should never ever ever ever run. If it does then you probably screwed
-    // something up.
-
-    if (isEnchantedGoldenApple(item)) {
-      final List<HumanEntity> viewers = e.getInventory().getViewers();
-      if (viewers.isEmpty()) return;
-      final HumanEntity player = viewers.get(0);
-
-      if (isSettingEnabled("no-conflict-mode")) return;
-
-      if (!isEnabled(player) || !isSettingEnabled("enchanted-golden-apple-crafting"))
-        e.getInventory().setResult(null);
+  private void onPrepareItemCraft(PrepareItemCraftEvent event) {
+    if (!isEnchantedGoldenApple(event.getInventory().getResult())
+        || isSettingEnabled("no-conflict-mode")) return;
+    if (!needsListener()) {
+      final Recipe recipe = event.getRecipe();
+      if (!(recipe instanceof ShapedRecipe)
+          || !ownsAppleRecipe.apply((ShapedRecipe) recipe, enchantedAppleRecipe)) return;
+    }
+    // InventoryView changed from a class to an interface after 1.12.
+    final List<HumanEntity> viewers = event.getInventory().getViewers();
+    if (!viewers.isEmpty()
+        && (!isEnabled(viewers.get(0)) || !isSettingEnabled("enchanted-golden-apple-crafting"))) {
+      event.getInventory().setResult(null);
     }
   }
 
-  // Intentionally avoid InventoryView#getPlayer() to prevent class/interface mismatch on 1.12.
+  private static boolean matchesLegacyRecipe(ShapedRecipe recipe) {
+    // Paper 1.9 has no recipe keys. CraftBukkit can rename the shape's ingredient symbols.
+    final String[] shape = recipe.getShape();
+    if (shape.length != 3) return false;
+    final Map<Character, ItemStack> ingredients = recipe.getIngredientMap();
+    for (int row = 0; row < 3; row++) {
+      if (shape[row].length() != 3) return false;
+      for (int column = 0; column < 3; column++) {
+        final ItemStack ingredient = ingredients.get(shape[row].charAt(column));
+        final Material expected = row == 1 && column == 1 ? Material.APPLE : Material.GOLD_BLOCK;
+        if (ingredient == null || ingredient.getType() != expected) return false;
+      }
+    }
+    return true;
+  }
 
   @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
   public void onItemConsume(PlayerItemConsumeEvent e) {

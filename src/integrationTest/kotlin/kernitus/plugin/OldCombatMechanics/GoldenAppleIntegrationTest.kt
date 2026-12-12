@@ -20,6 +20,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import kernitus.plugin.OldCombatMechanics.TesterUtils.getPotionEffectCompat
 import kernitus.plugin.OldCombatMechanics.module.ModuleGoldenApple
+import kernitus.plugin.OldCombatMechanics.utilities.Config
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -138,7 +139,7 @@ class GoldenAppleIntegrationTest :
             return event
         }
 
-        fun prepareCraftResult(result: ItemStack): PrepareItemCraftEvent {
+        fun openCraftingTable(): Pair<Any, CraftingInventory> {
             val openWorkbench =
                 player.javaClass.getMethod(
                     "openWorkbench",
@@ -147,7 +148,11 @@ class GoldenAppleIntegrationTest :
                 )
             val viewObj = openWorkbench.invoke(player, null, true) ?: error("Workbench view was null")
             val getTopInventory = viewObj.javaClass.getMethod("getTopInventory")
-            val inventory = getTopInventory.invoke(viewObj) as CraftingInventory
+            return viewObj to (getTopInventory.invoke(viewObj) as CraftingInventory)
+        }
+
+        fun prepareCraftResult(result: ItemStack): PrepareItemCraftEvent {
+            val (viewObj, inventory) = openCraftingTable()
             inventory.result = result
 
             val ctor =
@@ -888,6 +893,54 @@ class GoldenAppleIntegrationTest :
         }
 
         context("Crafting") {
+            test("reload blocks the retained enchanted golden apple recipe at a crafting table") {
+                val savedConfig = ocm.config.saveToString()
+                val name = module.configName
+                val crafting = "old-golden-apples.enchanted-golden-apple-crafting"
+                val noConflict = "old-golden-apples.no-conflict-mode"
+
+                fun reload() {
+                    ocm.saveConfig()
+                    Config.reload()
+                }
+
+                fun craftResult(): ItemStack? {
+                    val (_, table) = openCraftingTable()
+                    return try {
+                        table.matrix = Array(9) { ItemStack(if (it == 4) Material.APPLE else Material.GOLD_BLOCK) }
+                        table.result
+                    } finally {
+                        table.matrix = arrayOfNulls(9)
+                        player.closeInventory()
+                    }
+                }
+
+                try {
+                    val modesets = checkNotNull(ocm.config.getConfigurationSection("modesets"))
+                    modesets.getKeys(false).forEach { mode -> modesets.set(mode, modesets.getStringList(mode) - name) }
+                    val always = ocm.config.getStringList("always_enabled_modules") - name
+                    val disabled = ocm.config.getStringList("disabled_modules") - name
+                    ocm.config.set("always_enabled_modules", always + name)
+                    ocm.config.set("disabled_modules", disabled)
+                    ocm.config.set(crafting, true)
+                    ocm.config.set(noConflict, false)
+                    reload()
+                    craftResult() shouldBe enchantedAppleItem()
+
+                    ocm.config.set("always_enabled_modules", always)
+                    ocm.config.set("disabled_modules", disabled + name)
+                    reload()
+                    craftResult() shouldBe null
+
+                    ocm.config.set(noConflict, true)
+                    reload()
+                    craftResult() shouldBe enchantedAppleItem()
+                } finally {
+                    ocm.config.loadFromString(savedConfig)
+                    reload()
+                }
+            }
+
             test("enchanted golden apple crafting is blocked when disabled") {
                 withConfig {
                     ocm.config.set("old-golden-apples.enchanted-golden-apple-crafting", false)
