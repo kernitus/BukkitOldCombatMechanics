@@ -295,12 +295,17 @@ public class Config {
   }
 
   public static boolean modePermissionsEnabled() {
-    return getConfig().getBoolean("mode-permissions.enabled", false);
+    return active.modePermissionsEnabled;
   }
 
   public static boolean canUseModeset(Player player, String modesetName) {
-    return !modePermissionsEnabled()
-        || (player != null && player.hasPermission(getModesetPermission(modesetName)));
+    if (!modePermissionsEnabled()) return true;
+    if (player == null) return false;
+
+    final String permission = getModesetPermission(modesetName);
+    return player.hasPermission(permission)
+        || (!player.isPermissionSet(permission)
+            && player.hasPermission(MODESET_PERMISSION_PREFIX + "*"));
   }
 
   public static String getModesetPermission(String modesetName) {
@@ -416,6 +421,7 @@ public class Config {
     private final Set<String> alwaysEnabledModules;
     private final Set<String> disabledModules;
     private final Map<UUID, Set<String>> worlds;
+    private final boolean modePermissionsEnabled;
 
     private Settings(
         FileConfiguration config,
@@ -429,6 +435,7 @@ public class Config {
       this.alwaysEnabledModules = alwaysEnabledModules;
       this.disabledModules = disabledModules;
       this.worlds = worlds;
+      this.modePermissionsEnabled = config.getBoolean("mode-permissions.enabled", false);
     }
   }
 }

@@ -111,6 +111,7 @@ public abstract class OCMModule implements Listener {
     final String modesetName = PlayerStorage.getModesetForWorld(playerId, world.getUID());
 
     if (modesetName == null) {
+      if (humanEntity instanceof Player && Config.modePermissionsEnabled()) return false;
       if (ownsEntity) {
         debug("No modeset found!", humanEntity);
         debug("No modeset found for " + humanEntity.getName());

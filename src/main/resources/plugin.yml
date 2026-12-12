@@ -24,6 +24,7 @@ permissions:
     default: op
     children:
       oldcombatmechanics.commands: true
+      oldcombatmechanics.reload: true
       oldcombatmechanics.notify: true
       oldcombatmechanics.mode: true
       oldcombatmechanics.mode.own: true
@@ -32,6 +33,9 @@ permissions:
       oldcombatmechanics.swordblock: true
   oldcombatmechanics.commands:
     description: Allows the usage of OCM commands
+    default: op
+  oldcombatmechanics.reload:
+    description: Allows /ocm reload to reload the plugin configuration
     default: op
   oldcombatmechanics.notify:
     description: Notifies of new OCM updates

@@ -525,6 +525,77 @@ class ModesetRulesIntegrationTest :
             }
         }
 
+        test("a non-operator can reload with the full OCM permission grant") {
+            withConfig {
+                runSync {
+                    val originalOperator = player.isOp
+                    player.isOp = false
+                    val attachment = player.addAttachment(ocm, "oldcombatmechanics.*", true)
+                    try {
+                        val enabled = Config.modePermissionsEnabled()
+                        ocm.config.set("mode-permissions.enabled", !enabled)
+                        ocm.saveConfig()
+                        Bukkit.dispatchCommand(player, "ocm reload") shouldBe true
+                        Config.modePermissionsEnabled() shouldBe !enabled
+                    } finally {
+                        attachment.remove()
+                        player.isOp = originalOperator
+                    }
+                }
+            }
+        }
+
+        test("native wildcard grants modesets except where the player has an explicit denial") {
+            withConfig {
+                runSync {
+                    val origin = player.location
+                    val originWorld = player.world
+                    val destination = checkNotNull(Bukkit.getWorld("world_nether"))
+                    val modesets =
+                        mapOf(
+                            "wildcard-old" to listOf(module.configName),
+                            "wildcard-new" to listOf(module.configName),
+                        )
+                    ocm.config.set("mode-permissions.enabled", true)
+                    applyConfigWithWorlds(
+                        always = completeAlways(emptyList(), emptyList(), modesets),
+                        disabled = emptyList(),
+                        modesets = modesets,
+                        worlds =
+                            mapOf(
+                                originWorld.name to modesets.keys.toList(),
+                                destination.name to listOf("wildcard-new"),
+                            ),
+                    )
+
+                    val originalOperator = player.isOp
+                    player.isOp = false
+                    val attachment = player.addAttachment(ocm, "oldcombatmechanics.modeset.*", true)
+                    try {
+                        Config.getAllowedModesets(player) shouldBe setOf("wildcard-old", "wildcard-new")
+                        attachment.setPermission("oldcombatmechanics.modeset.wildcard-new", false)
+                        Config.getAllowedModesets(player) shouldBe setOf("wildcard-old")
+
+                        Bukkit.getPluginManager().callEvent(PlayerJoinEvent(player, ""))
+                        api.getModesetForPlayer(player) shouldBe "wildcard-old"
+                        module.isEnabled(player).shouldBeTrue()
+
+                        fakePlayer.teleport(Location(destination, 0.0, 100.0, 0.0)) shouldBe true
+                        player = fakePlayer.requireBukkitPlayer()
+                        api.getModesetForPlayer(player) shouldBe null
+                        module.isEnabled(player).shouldBeFalse()
+                    } finally {
+                        attachment.remove()
+                        player.isOp = originalOperator
+                        if (player.world != originWorld) {
+                            fakePlayer.teleport(origin) shouldBe true
+                            player = fakePlayer.requireBukkitPlayer()
+                        }
+                    }
+                }
+            }
+        }
+
         test("join fallback clears stale stored modeset when no modesets are permitted") {
             withConfig {
                 runSync {
@@ -551,9 +622,20 @@ class ModesetRulesIntegrationTest :
                         Bukkit.getPluginManager().callEvent(PlayerJoinEvent(player, ""))
 
                         getPlayerData(player.uniqueId).getModesetForWorld(player.world.uid) shouldBe null
+                        module.isEnabled(player.world).shouldBeTrue()
+                        module.isEnabled(player).shouldBeFalse()
+                        swordBlockingModule.isEnabled(player).shouldBeTrue()
                         events.single().previousModeset shouldBe "old"
                         events.single().newModeset shouldBe null
                         events.single().reason shouldBe PlayerModesetChangeEvent.Reason.JOIN
+
+                        api.forceEnableModuleForPlayer(player, module.configName)
+                        try {
+                            module.isEnabled(player).shouldBeTrue()
+                        } finally {
+                            api.clearModuleOverrideForPlayer(player, module.configName)
+                        }
+                        module.isEnabled(player).shouldBeFalse()
                     } finally {
                         HandlerList.unregisterAll(listener)
                     }
