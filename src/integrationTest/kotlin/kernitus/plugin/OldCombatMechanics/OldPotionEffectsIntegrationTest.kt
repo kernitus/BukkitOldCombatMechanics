@@ -11,6 +11,7 @@ import com.cryptomorin.xseries.XMaterial
 import com.cryptomorin.xseries.XPotion
 import io.kotest.common.ExperimentalKotest
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.core.test.Enabled
 import io.kotest.core.test.TestScope
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
@@ -36,6 +37,8 @@ import org.bukkit.configuration.ConfigurationSection
 import org.bukkit.entity.Entity
 import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Player
+import org.bukkit.entity.SplashPotion
+import org.bukkit.entity.ThrownPotion
 import org.bukkit.event.Event
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
@@ -121,23 +124,6 @@ class OldPotionEffectsIntegrationTest :
                 isExtended -> "LONG_$baseName"
                 else -> baseName
             }
-
-        suspend fun waitForAttackReady(attacker: Player) {
-            val cooldownMethod =
-                attacker.javaClass.methods.firstOrNull { method ->
-                    method.name == "getAttackCooldown" && method.parameterTypes.isEmpty()
-                }
-            if (cooldownMethod == null) {
-                delay(700)
-                return
-            }
-
-            repeat(40) {
-                val value = (cooldownMethod.invoke(attacker) as? Float) ?: 1.0f
-                if (value >= 0.99f) return
-                delay(50)
-            }
-        }
 
         fun resolveBasePotionType(
             baseName: String,
@@ -310,7 +296,10 @@ class OldPotionEffectsIntegrationTest :
             newBase.isExtended.shouldBe(originalBase.isExtended)
         }
 
-        fun callConsume(item: ItemStack): ItemStack {
+        fun callConsume(
+            item: ItemStack,
+            consumer: Player = player,
+        ): ItemStack {
             val ctor =
                 PlayerItemConsumeEvent::class.java.constructors.firstOrNull { constructor ->
                     val params = constructor.parameterTypes
@@ -321,43 +310,27 @@ class OldPotionEffectsIntegrationTest :
                 }
             val event =
                 if (ctor != null) {
-                    ctor.newInstance(player, item, EquipmentSlot.HAND) as PlayerItemConsumeEvent
+                    ctor.newInstance(consumer, item, EquipmentSlot.HAND) as PlayerItemConsumeEvent
                 } else {
-                    PlayerItemConsumeEvent(player, item)
+                    PlayerItemConsumeEvent(consumer, item)
                 }
             Bukkit.getPluginManager().callEvent(event)
             return event.item
         }
 
-        fun callThrow(item: ItemStack): ItemStack {
-            val block = player.location.block
-            val face = BlockFace.SELF
-            val ctor =
-                PlayerInteractEvent::class.java.constructors.firstOrNull { constructor ->
-                    val params = constructor.parameterTypes
-                    params.size == 6 &&
-                        Player::class.java.isAssignableFrom(params[0]) &&
-                        params[1] == Action::class.java &&
-                        ItemStack::class.java.isAssignableFrom(params[2]) &&
-                        params[3].name.endsWith("Block") &&
-                        params[4].name.endsWith("BlockFace") &&
-                        params[5] == EquipmentSlot::class.java
-                }
-            val event =
-                if (ctor != null) {
-                    ctor.newInstance(
-                        player,
-                        Action.RIGHT_CLICK_AIR,
-                        item,
-                        block,
-                        face,
-                        EquipmentSlot.HAND,
-                    ) as PlayerInteractEvent
-                } else {
-                    PlayerInteractEvent(player, Action.RIGHT_CLICK_AIR, item, block, face)
-                }
-            Bukkit.getPluginManager().callEvent(event)
-            return event.item ?: item
+        fun callThrow(
+            item: ItemStack,
+            offHand: Boolean = false,
+        ): ItemStack {
+            useProjectileItem(player, item.type, offHand) { it.itemMeta = item.itemMeta }
+            val potion = nativeTestProjectiles(player).filterIsInstance<ThrownPotion>().single()
+            return try {
+                val held = if (offHand) player.inventory.itemInOffHand else player.inventory.itemInMainHand
+                held.isSimilar(item).shouldBeTrue()
+                potion.item
+            } finally {
+                potion.remove()
+            }
         }
 
         fun callDispense(item: ItemStack): ItemStack {
@@ -677,6 +650,55 @@ class OldPotionEffectsIntegrationTest :
                 afterDamage.shouldBe(baseDamage.plusOrMinus(0.0001))
             }
 
+            test("active weakness follows the stored modeset across a round trip") {
+                runSync {
+                    val origin = player.location
+                    val destination = Location(checkNotNull(Bukkit.getWorld("world_nether")), 0.0, 100.0, 0.0)
+                    val destinationWorld = checkNotNull(destination.world)
+                    // Paper 1.12 replaces the native player on world transfer. Keep the shared combat
+                    // fixture on its original handle so the legacy tick task continues to tick it.
+                    val fakeTraveller = FakePlayer(testPlugin)
+                    fakeTraveller.spawn(origin)
+                    try {
+                        var traveller = fakeTraveller.requireBukkitPlayer()
+                        val playerData = getPlayerData(traveller.uniqueId)
+                        playerData.setModesetForWorld(checkNotNull(origin.world).uid, "old")
+                        playerData.setModesetForWorld(destinationWorld.uid, "new")
+                        setPlayerData(traveller.uniqueId, playerData)
+
+                        val weakness = checkNotNull(XPotion.WEAKNESS.get())
+                        val weaknessCase = loadPotionCases().first { it.baseName == "WEAKNESS" }
+                        val adjusted = callConsume(createPotionItem(Material.POTION, weaknessCase), traveller)
+                        val effect = (adjusted.itemMeta as PotionMeta).customEffects.single { it.type == weakness }
+                        val attackDamage = checkNotNull(XAttribute.ATTACK_DAMAGE.get())
+                        val attribute = checkNotNull(traveller.getAttribute(attackDamage))
+                        attribute.baseValue = 10.0
+                        val baseline = attribute.value
+                        traveller.addPotionEffect(effect).shouldBeTrue()
+                        attribute.value shouldBe (baseline plusOrMinus 0.0001)
+
+                        fakeTraveller.teleport(destination).shouldBeTrue()
+                        traveller = fakeTraveller.requireBukkitPlayer()
+                        traveller.world shouldBe destinationWorld
+                        module.isEnabled(traveller).shouldBeFalse()
+                        traveller.hasPotionEffect(weakness).shouldBeTrue()
+                        val nativeDamage = if (effect.amplifier < 0) baseline else baseline - 4.0
+                        val destinationDamage = checkNotNull(traveller.getAttribute(attackDamage)).value
+                        destinationDamage shouldBe (nativeDamage plusOrMinus 0.0001)
+
+                        fakeTraveller.teleport(origin).shouldBeTrue()
+                        traveller = fakeTraveller.requireBukkitPlayer()
+                        traveller.world shouldBe origin.world
+                        module.isEnabled(traveller).shouldBeTrue()
+                        traveller.hasPotionEffect(weakness).shouldBeTrue()
+                        val returnedDamage = checkNotNull(traveller.getAttribute(attackDamage)).value
+                        returnedDamage shouldBe (baseline plusOrMinus 0.0001)
+                    } finally {
+                        fakeTraveller.removePlayer()
+                    }
+                }
+            }
+
             test("offline player weakness potion effect event does not fail compensation") {
                 val thrown =
                     runSyncResult {
@@ -836,7 +858,7 @@ class OldPotionEffectsIntegrationTest :
                     }
                     delay(100)
                     val baselineDamage = attackDamage()
-                    waitForAttackReady(attacker)
+                    awaitAttackRecharge(testPlugin, attacker)
                     record("baseline", baselineDamage) {
                         attackCompat(attacker, victim)
                     }
@@ -856,7 +878,7 @@ class OldPotionEffectsIntegrationTest :
                     }
                     delay(100)
                     val weakDamage = attackDamage()
-                    waitForAttackReady(attacker)
+                    awaitAttackRecharge(testPlugin, attacker)
                     record("weakness-no-invuln", weakDamage) {
                         attackCompat(attacker, victim)
                     }
@@ -866,7 +888,7 @@ class OldPotionEffectsIntegrationTest :
                         victim.lastDamage = 20.0
                     }
                     delay(100)
-                    waitForAttackReady(attacker)
+                    awaitAttackRecharge(testPlugin, attacker)
                     record("weakness-invuln", weakDamage) {
                         attackCompat(attacker, victim)
                     }
@@ -881,14 +903,52 @@ class OldPotionEffectsIntegrationTest :
         }
 
         context("Splash potions") {
+            test("denied block use leaves the held splash potion unchanged") {
+                val item = createPotionItem(Material.SPLASH_POTION, findSamplePotionCase())
+                player.inventory.setItemInMainHand(item)
+                // Legacy Paper passes a live Craft mirror of the held stack to this event.
+                val event =
+                    PlayerInteractEvent(
+                        player,
+                        Action.RIGHT_CLICK_BLOCK,
+                        player.inventory.itemInMainHand,
+                        player.location.block,
+                        BlockFace.UP,
+                    )
+                event.setUseItemInHand(Event.Result.DENY)
+                Bukkit.getPluginManager().callEvent(event)
+                player.inventory.itemInMainHand
+                    .isSimilar(item)
+                    .shouldBeTrue()
+            }
+
             test("player throws splash potions with module durations") {
                 val cases = loadPotionCases()
                 cases.forEach { potionCase ->
                     val item = createPotionItem(Material.SPLASH_POTION, potionCase)
                     val meta = item.itemMeta as PotionMeta
                     val originalBase = snapshotBase(meta)
-                    val adjusted = callThrow(item)
+                    val adjusted = callThrow(item, offHand = true)
                     assertAdjustedOrUnchanged(adjusted, potionCase, originalBase, splash = true)
+                }
+            }
+
+            test("plugin launch retains its supplied splash potion").config(
+                enabledOrReasonIf = {
+                    Enabled(
+                        Player::class.java.methods.any { it.name == "launchProjectile" && it.parameterCount == 3 } &&
+                            ThrownPotion::class.java.methods.any { it.name == "setItem" },
+                        "Requires Bukkit projectile initialisation before insertion",
+                    )
+                },
+            ) {
+                val item = createPotionItem(Material.SPLASH_POTION, findSamplePotionCase())
+                val launched = player.launchProjectile(SplashPotion::class.java, null) { potion -> potion.item = item }
+                try {
+                    launched.isValid.shouldBeTrue()
+                    launched.item.isSimilar(item).shouldBeTrue()
+                } finally {
+                    launched.remove()
                 }
             }
 
@@ -1194,7 +1254,7 @@ class OldPotionEffectsIntegrationTest :
                             Bukkit.getPluginManager().registerEvents(listener, testPlugin)
                         }
                         try {
-                            waitForAttackReady(player)
+                            awaitAttackRecharge(testPlugin, player)
                             runSync {
                                 attackCompat(player, victim)
                             }
@@ -1348,7 +1408,7 @@ class OldPotionEffectsIntegrationTest :
                             Bukkit.getPluginManager().registerEvents(listener, testPlugin)
                         }
                         try {
-                            waitForAttackReady(player)
+                            awaitAttackRecharge(testPlugin, player)
                             runSync {
                                 attackCompat(player, victim)
                             }
@@ -1469,7 +1529,7 @@ class OldPotionEffectsIntegrationTest :
                             Bukkit.getPluginManager().registerEvents(listener, testPlugin)
                         }
                         try {
-                            waitForAttackReady(player)
+                            awaitAttackRecharge(testPlugin, player)
                             runSync {
                                 attackCompat(player, victim)
                             }
@@ -1590,7 +1650,7 @@ class OldPotionEffectsIntegrationTest :
                             Bukkit.getPluginManager().registerEvents(listener, testPlugin)
                         }
                         try {
-                            waitForAttackReady(player)
+                            awaitAttackRecharge(testPlugin, player)
                             runSync {
                                 attackCompat(player, victim)
                             }
@@ -1711,7 +1771,7 @@ class OldPotionEffectsIntegrationTest :
                             Bukkit.getPluginManager().registerEvents(listener, testPlugin)
                         }
                         try {
-                            waitForAttackReady(player)
+                            awaitAttackRecharge(testPlugin, player)
                             runSync {
                                 attackCompat(player, victim)
                             }

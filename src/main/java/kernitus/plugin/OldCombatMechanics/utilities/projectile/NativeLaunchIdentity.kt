@@ -41,34 +41,51 @@ internal class NativeLaunchIdentity {
         }
 
     fun nativeDispatch(bow: Boolean): Boolean {
-        val trace = Thread.currentThread().stackTrace
-        // Nested plugin-created events must not inherit a surrounding item's attribution.
-        val nativeIndex =
-            trace.indexOfFirst {
-                it.className.startsWith("net.minecraft.world.item.") &&
-                    if (bow) {
-                        it.className.substringAfterLast('.') in setOf("BowItem", "ItemBow")
-                    } else {
-                        it.className.substringAfterLast('.') in
-                            setOf(
-                                "SnowballItem",
-                                "ItemSnowball",
-                                "EggItem",
-                                "ItemEgg",
-                                "EnderpearlItem",
-                                "ItemEnderPearl",
-                                "SplashPotionItem",
-                                "ItemSplashPotion",
-                                "ThrowablePotionItem",
-                                "ItemPotionThrowable",
-                                "ExperienceBottleItem",
-                                "ItemExpBottle",
-                                "ProjectileItem",
-                            )
-                    }
+        val items = if (bow) bowItems else throwableItems
+        return nativeDispatch { type ->
+            type.startsWith(MODERN_ITEM_PACKAGE) && type.substringAfterLast('.') in items
+        }
+    }
+
+    companion object {
+        private const val MODERN_ITEM_PACKAGE = "net.minecraft.world.item."
+        private val bowItems = setOf("BowItem", "ItemBow")
+        private val splashItems =
+            setOf("SplashPotionItem", "ItemSplashPotion", "ThrowablePotionItem", "ItemPotionThrowable")
+        private val potionItems = splashItems + setOf("LingeringPotionItem", "ItemLingeringPotion")
+        private val throwableItems =
+            splashItems +
+                setOf(
+                    "SnowballItem",
+                    "ItemSnowball",
+                    "EggItem",
+                    "ItemEgg",
+                    "EnderpearlItem",
+                    "ItemEnderPearl",
+                    "ExperienceBottleItem",
+                    "ItemExpBottle",
+                    "ProjectileItem",
+                )
+
+        /** Bukkit's launch event also fires for projectiles launched by plugins. */
+        @JvmStatic
+        fun nativePotionDispatch(): Boolean =
+            nativeDispatch { type ->
+                (type.startsWith(MODERN_ITEM_PACKAGE) || type.startsWith("net.minecraft.server.")) &&
+                    type.substringAfterLast('.') in potionItems
             }
-        return nativeIndex >= 0 && trace.take(nativeIndex).count {
-            it.className == "org.bukkit.plugin.RegisteredListener" && it.methodName == "callEvent"
-        } == 1
+
+        private inline fun nativeDispatch(matchesItem: (String) -> Boolean): Boolean {
+            // Nested plugin-created events must not inherit a surrounding item's attribution.
+            var listenerDepth = 0
+            for (frame in Thread.currentThread().stackTrace) {
+                val type = frame.className
+                if (matchesItem(type)) return listenerDepth == 1
+                if (type == "org.bukkit.plugin.RegisteredListener" && frame.methodName == "callEvent") {
+                    if (++listenerDepth > 1) return false
+                }
+            }
+            return false
+        }
     }
 }

@@ -24,19 +24,23 @@ import kernitus.plugin.OldCombatMechanics.utilities.potions.PotionDurations;
 import kernitus.plugin.OldCombatMechanics.utilities.potions.PotionEffects;
 import kernitus.plugin.OldCombatMechanics.utilities.potions.PotionKey;
 import kernitus.plugin.OldCombatMechanics.utilities.potions.WeaknessCompensation;
+import kernitus.plugin.OldCombatMechanics.utilities.projectile.NativeLaunchIdentity;
+import kernitus.plugin.OldCombatMechanics.utilities.reflection.SpigotFunctionChooser;
+import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.ThrownPotion;
 import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
-import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockDispenseEvent;
-import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.entity.ProjectileLaunchEvent;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerItemConsumeEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.PotionMeta;
@@ -45,6 +49,7 @@ import org.bukkit.potion.PotionData;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.potion.PotionType;
+import org.bukkit.projectiles.ProjectileSource;
 
 /** Allows configurable potion effect durations. */
 public class ModuleOldPotionEffects extends OCMModule {
@@ -76,6 +81,16 @@ public class ModuleOldPotionEffects extends OCMModule {
   private Method potionEffectGetOldEffect;
   private static final String ENTITY_POTION_EFFECT_EVENT =
       "org.bukkit.event.entity.EntityPotionEffectEvent";
+  private static final SpigotFunctionChooser<ThrownPotion, ItemStack, Void> SET_POTION_ITEM =
+      SpigotFunctionChooser.apiCompatCall(
+          (potion, item) -> {
+            potion.setItem(item);
+            return null;
+          },
+          (potion, item) -> {
+            LegacyPotionItem.set(potion, item);
+            return null;
+          });
 
   public ModuleOldPotionEffects(OCMMain plugin) {
     super(plugin, "old-potion-effects");
@@ -115,21 +130,69 @@ public class ModuleOldPotionEffects extends OCMModule {
       adjustPotion(item, true);
   }
 
-  // We change the potion on-the-fly just as it's thrown to be able to change the effect
-  @EventHandler(priority = EventPriority.HIGHEST)
-  public void onPotionThrow(PlayerInteractEvent event) {
-    final Player player = event.getPlayer();
-    if (!isEnabled(player)) return;
+  @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+  public void onPotionThrow(ProjectileLaunchEvent event) {
+    if (!(event.getEntity() instanceof ThrownPotion)) return;
+    final ThrownPotion potion = (ThrownPotion) event.getEntity();
+    final ProjectileSource shooter = potion.getShooter();
+    if (!(shooter instanceof Player)) return;
+    final Player player = (Player) shooter;
+    if (!RegionTasks.owns(player)
+        || !isEnabled(player)
+        || !NativeLaunchIdentity.nativePotionDispatch()) return;
 
-    final Action action = event.getAction();
-    if (action != Action.RIGHT_CLICK_AIR && action != Action.RIGHT_CLICK_BLOCK) return;
+    final ItemStack item = potion.getItem();
+    if ((item.getType() == Material.SPLASH_POTION || item.getType() == Material.LINGERING_POTION)
+        && adjustPotion(item, true)) {
+      SET_POTION_ITEM.apply(potion, item);
+    }
+  }
 
-    final ItemStack item = event.getItem();
-    if (item == null) return;
+  /** Older CraftBukkit can read a thrown potion's payload but exposes no Bukkit setter. */
+  private static final class LegacyPotionItem {
+    private static volatile LegacyPotionItem setter = resolve();
+    private final Method handle;
+    private final Method asNativeCopy;
+    private final Method setItem;
 
-    final Material material = item.getType();
-    if (material == Material.SPLASH_POTION || material == Material.LINGERING_POTION)
-      adjustPotion(item, true);
+    private LegacyPotionItem() throws ReflectiveOperationException {
+      final String craft = Bukkit.getServer().getClass().getPackage().getName();
+      handle = Class.forName(craft + ".entity.CraftThrownPotion").getMethod("getHandle");
+      asNativeCopy =
+          Class.forName(craft + ".inventory.CraftItemStack")
+              .getMethod("asNMSCopy", ItemStack.class);
+      setItem = handle.getReturnType().getMethod("setItem", asNativeCopy.getReturnType());
+    }
+
+    private static LegacyPotionItem resolve() {
+      try {
+        return new LegacyPotionItem();
+      } catch (ReflectiveOperationException | LinkageError | SecurityException e) {
+        warn(e);
+        return null;
+      }
+    }
+
+    private static void set(ThrownPotion potion, ItemStack item) {
+      final LegacyPotionItem access = setter;
+      if (access == null) return;
+      try {
+        access.setItem.invoke(access.handle.invoke(potion), access.asNativeCopy.invoke(null, item));
+      } catch (ReflectiveOperationException e) {
+        setter = null;
+        warn(e);
+      }
+    }
+
+    private static void warn(Throwable error) {
+      Messenger.warn("[old-potion-effects] Could not update legacy thrown potion: %s", error);
+    }
+  }
+
+  @EventHandler(priority = EventPriority.NORMAL)
+  public void onWorldChange(PlayerChangedWorldEvent event) {
+    // The destination can already have a valid selection, with no modeset change to notify us.
+    onModesetChange(event.getPlayer());
   }
 
   @Override
@@ -273,20 +336,16 @@ public class ModuleOldPotionEffects extends OCMModule {
     }
   }
 
-  /**
-   * Sets custom potion duration and effects
-   *
-   * @param potionItem The potion item with adjusted duration and effects
-   */
-  private void adjustPotion(ItemStack potionItem, boolean splash) {
+  /** Applies configured effects and reports whether the stack accepted the adjusted metadata. */
+  private boolean adjustPotion(ItemStack potionItem, boolean splash) {
     final PotionMeta potionMeta = (PotionMeta) potionItem.getItemMeta();
-    if (potionMeta == null) return;
+    if (potionMeta == null) return false;
 
     PotionType potionType;
     String potionTypeName;
     try {
       potionType = potionMeta.getBasePotionType();
-      if (potionType == null) return;
+      if (potionType == null) return false;
       potionTypeName = potionType.name();
     } catch (NoSuchMethodError e) {
       potionType = potionMeta.getBasePotionData().getType();
@@ -301,13 +360,13 @@ public class ModuleOldPotionEffects extends OCMModule {
             "[%s] Unknown potion type '%s' encountered; old-potion-effects will not adjust it",
             getModuleName(), potionTypeName);
       }
-      return;
+      return false;
     }
 
     final Integer duration = getPotionDuration(potionKey, splash);
     if (duration == null) {
       debug("Potion type " + potionKey.getDebugName() + " not found in config, leaving as is...");
-      return;
+      return false;
     }
 
     int amplifier = potionKey.isStrong() ? 1 : 0;
@@ -338,7 +397,7 @@ public class ModuleOldPotionEffects extends OCMModule {
       potionMeta.setBasePotionData(new PotionData(PotionType.WATER));
     }
 
-    potionItem.setItemMeta(potionMeta);
+    return potionItem.setItemMeta(potionMeta);
   }
 
   @EventHandler(ignoreCancelled = true)

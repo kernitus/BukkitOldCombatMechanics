@@ -4,9 +4,10 @@
 
 - Use the original public damage-type key to recognise native melee, with a cause-based fallback when that API is unavailable. Attributed command damage can report `ENTITY_ATTACK`. Non-melee sources keep their incoming offensive amount while custom OCM event dispatch, immunity and defence continue. Commands using native melee types remain indistinguishable by this classification.
 - Keep Sharpness, Smite and Bane of Arthropods bonuses at full strength on the custom damage event. Apply attack strength once when reversing the native calculation and once when rebuilding it. Use public target tags where available and isolate their linkage on older servers, where undead horses can share the ordinary horse type.
-- Reverse the actual native Weakness modifier before applying configured potion effects. When the held attribute already compensates for that Weakness modifier, its contribution to reconstruction is zero. Keep the native control in the regression to distinguish these two routes.
+- Reverse the actual native Weakness modifier before applying configured potion effects. When the held attribute already compensates for that Weakness modifier, its contribution to reconstruction is zero. Refresh compensation on world changes even when the stored selection remains valid. Keep the native control in the regression to distinguish these two routes.
 - Use Purpur's live per-world critical multiplier when its optional configuration API is present, including after a Purpur reload. Preserve incoming damage when that multiplier is non-positive or non-finite.
 - Convert fractional potion durations to ticks by multiplying by 20 and rounding once. Preserve integer durations.
+- Adjust player splash and lingering potion effects on the native projectile at launch. Leave held items and plugin-created projectiles unchanged. Legacy Paper needs a separate payload setter because its public API only exposes the getter.
 
 ## Defence and armour wear
 
@@ -15,6 +16,7 @@
 - A live armour modifier can intentionally reduce protection to zero. If the attribute has yet to populate, read effective item modifiers before falling back to material values. An explicitly empty or removed component grants no armour.
 - Read defence Resistance through `PotionEffects`, which can enumerate active effects on Bukkit 1.9. Replace the `MAGIC` damage modifier even when remaining damage is zero. A stale native modifier can otherwise produce excess damage.
 - Route explosion wear by the original source's live `is_explosion` tag. Paper can report a tagged explosion as `CUSTOM`. Fall back to explosion causes when tag information is absent. Preserve native explosion wear and configured ordinary wear across cancelled and mixed same-tick hits.
+- Preserve the native Unbreaking result when Paper reports raw wear equal to the configured amount. For each whole multiple of the original amount, repeat the native result. Sample the remaining points without replacement. Legacy Paper without raw wear can also report fully prevented hits. Verify both event paths.
 - Keep legacy blocking reductions signed for positive damage. The default maps 0.25 to 0.625 and leaves zero at zero. Exempt the default 0.0001 injection only when OCM attributed it to this event and the current pre-block damage still has the injected value. Equal foreign damage and later adjustments use ordinary reduction. For component and permission rules, read [item mechanics](../../item-mechanics/SKILL.md).
 
 ## Sword sweeps
