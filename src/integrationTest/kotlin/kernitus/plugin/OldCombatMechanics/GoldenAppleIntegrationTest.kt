@@ -392,6 +392,32 @@ class GoldenAppleIntegrationTest :
                 }
             }
 
+            test("replacing an apple discards its pending cooldown and effects") {
+                withConfig {
+                    clockField.set(module, initialClock)
+                    ocm.config.set("old-golden-apples.cooldown.normal", 60)
+                    ocm.config.set("old-golden-apples.cooldown.enchanted", 90)
+                    ocm.config.set("old-golden-apples.cooldown.is-shared", false)
+                    ocm.config.set("old-golden-apples.old-potion-effects", true)
+                    module.reload()
+
+                    val enchanted = callConsume(enchantedAppleItem())
+                    module.getNappleCooldown(player.uniqueId) shouldBe 90
+                    enchanted.setItem(ItemStack(Material.APPLE))
+                    module.getNappleCooldown(player.uniqueId) shouldBe 0
+                    val normal = callConsume(ItemStack(Material.GOLDEN_APPLE))
+                    module.getGappleCooldown(player.uniqueId) shouldBe 60
+                    normal.setItem(enchantedAppleItem())
+                    module.getGappleCooldown(player.uniqueId) shouldBe 0
+
+                    drainAppleTask()
+                    module.getNappleCooldown(player.uniqueId) shouldBe 0
+                    module.getGappleCooldown(player.uniqueId) shouldBe 0
+                    player.getPotionEffectCompat(PotionEffectType.REGENERATION) shouldBe null
+                    player.getPotionEffectCompat(PotionEffectType.ABSORPTION) shouldBe null
+                }
+            }
+
             test("a second enchanted apple is blocked even without a previous normal apple") {
                 withConfig {
                     clockField.set(module, initialClock)

@@ -287,9 +287,7 @@ public class ModuleGoldenApple extends OCMModule {
     if (batch == null || !player.isOnline() || !isEnabled(player)) return;
     final Cooldown settings = cooldown;
 
-    // The local tick observes the final cancellation state of each event.
-    batch.removeIf(
-        consumption -> consumption.event.isCancelled() || consumption.settings != settings);
+    batch.removeIf(consumption -> !isAccepted(consumption, settings));
     if (batch.isEmpty()) return;
     final LastEaten eaten =
         lastEaten.compute(
@@ -493,6 +491,13 @@ public class ModuleGoldenApple extends OCMModule {
     return item != null && ENCHANTED_GOLDEN_APPLE.isSimilar(item);
   }
 
+  private boolean isAccepted(Consumption consumption, Cooldown settings) {
+    if (consumption.settings != settings || consumption.event.isCancelled()) return false;
+    final ItemStack item = consumption.event.getItem();
+    if (isEnchantedGoldenApple(item)) return consumption.enchanted;
+    return !consumption.enchanted && item.getType() == Material.GOLDEN_APPLE;
+  }
+
   private List<PotionEffect> getPotionEffects(String path) {
     final List<PotionEffect> appleEffects = new ArrayList<>();
 
@@ -562,9 +567,8 @@ public class ModuleGoldenApple extends OCMModule {
     final List<Consumption> pending = includePending ? pendingConsumptions.get(uuid) : null;
     if (pending != null) {
       for (Consumption consumption : pending) {
-        if (consumption.settings == settings
-            && (settings.sharedCooldown || consumption.enchanted == enchanted)
-            && !consumption.event.isCancelled()) latest = newer(latest, consumption.started);
+        if ((settings.sharedCooldown || consumption.enchanted == enchanted)
+            && isAccepted(consumption, settings)) latest = newer(latest, consumption.started);
       }
     }
     if (latest == null) return 0;
