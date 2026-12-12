@@ -9,6 +9,8 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.CombatDamageProvenance;
@@ -16,7 +18,9 @@ import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.OfflinePlayer;
 import org.bukkit.block.Block;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -103,26 +107,36 @@ public class ModuleSwordBlocking extends OCMModule {
     RegionTasks.forEachPlayer(
         plugin,
         player -> {
-          if (!isEnabled(player)) restoreOwnedLegacyShield(player);
-          if (cleanComponents) sweepConsumableState(player, true);
+          final boolean permitted = hasBlockingPermission(player);
+          if (!isEnabled(player) || !permitted) restore(player, true);
+          if (cleanComponents || !permitted) sweepConsumableState(player);
         });
   }
 
-  private void restoreOwnedLegacyShield(Player player) {
-    final UUID id = player.getUniqueId();
-    if (!areItemsStored(id)) return;
-
-    if (ownsLegacyShield(player)) restore(player, true);
-    else discardLegacyShield(id);
+  private boolean ownsLegacyShield(Player player) {
+    return ownsLegacyShield(
+        player.getInventory().getItemInOffHand(), legacyStates.get(player.getUniqueId()));
   }
 
-  private boolean ownsLegacyShield(Player player) {
-    final ItemStack offhand = player.getInventory().getItemInOffHand();
-    final LegacySwordBlockState state = legacyStates.get(player.getUniqueId());
-    return hasTemporaryLegacyShieldMarker(offhand)
+  private boolean ownsLegacyShield(ItemStack item, LegacySwordBlockState state) {
+    if (item == null || item.getType() != Material.SHIELD) return false;
+    return hasTemporaryLegacyShieldMarker(item)
         || (state != null
             && state.nativeShield != null
-            && state.nativeShield == nativeShieldIdentity(offhand));
+            && state.nativeShield == nativeShieldIdentity(item));
+  }
+
+  // Keep the temporary shield in place and apply the offhand rule to the item it displaced.
+  boolean reconcileStoredOffhand(
+      Player player, Predicate<ItemStack> blocked, Consumer<ItemStack> returnItem) {
+    final UUID id = player.getUniqueId();
+    final ItemStack stored = storedItems.get(id);
+    if (stored == null || !ownsLegacyShield(player)) return false;
+    if (blocked.test(stored)) {
+      storedItems.put(id, new ItemStack(Material.AIR));
+      returnItem.accept(stored);
+    }
+    return true;
   }
 
   private void discardLegacyShield(UUID id) {
@@ -135,14 +149,14 @@ public class ModuleSwordBlocking extends OCMModule {
   public void onModesetChange(Player player) {
     if (player == null) return;
 
-    if (!isEnabled(player)) {
+    if (!isEnabled(player) || !hasBlockingPermission(player)) {
       restore(player, true);
     }
 
     // Paper component path: when sword-blocking becomes disabled for a player, strip the consumable
     // component
     // from their items so swords do not remain tainted after mode/world changes.
-    sweepConsumableState(player, true);
+    sweepConsumableState(player);
   }
 
   private void initialisePaperAdapter() {
@@ -227,6 +241,11 @@ public class ModuleSwordBlocking extends OCMModule {
     return plugin.getPacketSupport().supportsSwordAnimation(player);
   }
 
+  private boolean hasBlockingPermission(Player player) {
+    return !module().getBoolean("use-permission")
+        || player.hasPermission("oldcombatmechanics.swordblock");
+  }
+
   private boolean isPaperDataComponentApiPresent() {
     try {
       Class.forName("io.papermc.paper.datacomponent.DataComponentTypes");
@@ -261,6 +280,11 @@ public class ModuleSwordBlocking extends OCMModule {
     if (!isEnabled(player)) return;
 
     if (action != Action.RIGHT_CLICK_BLOCK && action != Action.RIGHT_CLICK_AIR) return;
+    if (!hasBlockingPermission(player)) {
+      // The server can activate a previously prepared sword after this event.
+      stripConsumableState(player, false);
+      return;
+    }
     // If they clicked on an interactive block, the 2nd event with the offhand won't fire
     // This is also the case if the main hand item was used, e.g. a bow
     if (action == Action.RIGHT_CLICK_BLOCK && e.getHand() == EquipmentSlot.HAND) return;
@@ -336,8 +360,7 @@ public class ModuleSwordBlocking extends OCMModule {
 
     if (!isHoldingSword(mainHandItem.getType())) return;
 
-    if (module().getBoolean("use-permission")
-        && !player.hasPermission("oldcombatmechanics.swordblock")) return;
+    if (!hasBlockingPermission(player)) return;
 
     if (supportsPaperAnimation(player)) {
       // Modern Paper path: we can provide a sword blocking animation via components, without
@@ -492,17 +515,6 @@ public class ModuleSwordBlocking extends OCMModule {
         && persistentDataContainerHas != null;
   }
 
-  private boolean isTemporaryLegacyShieldDrop(ItemStack item) {
-    if (item == null || item.getType() != Material.SHIELD) return false;
-    if (!canMarkTemporaryLegacyShield()) {
-      // Safety-first fallback: without marker support we cannot reliably distinguish temporary
-      // shields from
-      // legitimate plain shields, so avoid rewriting any shield drops.
-      return false;
-    }
-    return hasTemporaryLegacyShieldMarker(item);
-  }
-
   private boolean hasTemporaryLegacyShieldMarker(ItemStack item) {
     if (!canMarkTemporaryLegacyShield()) return false;
     try {
@@ -528,8 +540,8 @@ public class ModuleSwordBlocking extends OCMModule {
 
     if (!areItemsStored(id)) return;
 
-    // On Folia, the restore timer may run before a reload's cleanup reaches this player.
-    if (RegionTasks.isFolia() && !ownsLegacyShield(p)) {
+    // Another plugin may have replaced our shield before the restore ran.
+    if (!ownsLegacyShield(p)) {
       discardLegacyShield(id);
       return;
     }
@@ -698,9 +710,14 @@ public class ModuleSwordBlocking extends OCMModule {
     if (!(event.getEntity() instanceof Player)) return 0;
     final Player player = (Player) event.getEntity();
     if (!isPaperAnimationEnabled()) return 0;
-    if (!isEnabled(event.getDamager(), player)) return 0;
+    if (!isEnabled(player)) return 0;
+    final Entity damager = event.getDamager();
+    if (damager instanceof OfflinePlayer
+        && RegionTasks.owns(damager)
+        && !((OfflinePlayer) damager).isOnline()) return 0;
     if (!isHoldingSword(player.getInventory().getItemInMainHand().getType())) return 0;
     if (!isPaperSwordBlocking(player)) return 0;
+    if (!hasBlockingPermission(player)) return 0;
 
     final int amount =
         plugin
@@ -747,7 +764,7 @@ public class ModuleSwordBlocking extends OCMModule {
     if (!supportsPaperAnimation(player) || paperApply == null) return false;
     if (item == null || item.getType() == Material.AIR || !isHoldingSword(item.getType()))
       return false;
-    if (!isEnabled(player)) return false;
+    if (!isEnabled(player) || !hasBlockingPermission(player)) return false;
     try {
       // The adapter also repairs exact marked components from older OCM builds.
       return Boolean.TRUE.equals(paperApply.invoke(paperAdapter, item));
@@ -899,13 +916,10 @@ public class ModuleSwordBlocking extends OCMModule {
     return module().getBoolean("paper-animation", true);
   }
 
-  private void sweepConsumableState(Player player, boolean includeStorage) {
+  private void sweepConsumableState(Player player) {
     if (!paperSupported || paperAdapter == null || player == null) return;
 
     final PlayerInventory inv = player.getInventory();
-    final boolean enabled = isEnabled(player);
-    final boolean supportsAnimation = supportsPaperAnimation(player);
-
     // Offhand should never carry the component.
     final ItemStack off = inv.getItemInOffHand();
     if (stripConsumable(off)) {
@@ -913,37 +927,19 @@ public class ModuleSwordBlocking extends OCMModule {
     }
 
     final ItemStack main = inv.getItemInMainHand();
-    if (supportsAnimation && enabled) {
-      if (applyConsumableComponent(player, main)) {
-        inv.setItemInMainHand(main);
-      }
-      if (!includeStorage) {
-        return;
-      }
-
-      // Keep only the held slot eligible for the component.
-      final int held = inv.getHeldItemSlot();
-      final ItemStack[] storage = inv.getStorageContents();
-      for (int i = 0; i < storage.length; i++) {
-        if (i == held) continue;
-        final ItemStack item = storage[i];
-        if (stripConsumable(item)) {
-          inv.setItem(i, item);
-        }
-      }
-      return;
-    }
-
-    if (stripConsumable(main)) {
+    final boolean changed =
+        isEnabled(player) && hasBlockingPermission(player) && supportsPaperAnimation(player)
+            ? applyConsumableComponent(player, main)
+            : stripConsumable(main);
+    if (changed) {
       inv.setItemInMainHand(main);
     }
 
-    if (!includeStorage) {
-      return;
-    }
-
+    // Keep only the held slot eligible for the component.
+    final int held = inv.getHeldItemSlot();
     final ItemStack[] storage = inv.getStorageContents();
     for (int i = 0; i < storage.length; i++) {
+      if (i == held) continue;
       final ItemStack item = storage[i];
       if (stripConsumable(item)) {
         inv.setItem(i, item);
@@ -983,87 +979,37 @@ public class ModuleSwordBlocking extends OCMModule {
   private class LegacyShieldLifecycleHandler implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onQuit(PlayerQuitEvent event) {
-      restoreOwnedLegacyShield(event.getPlayer());
-    }
-
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onPlayerDeath(PlayerDeathEvent e) {
-      if (!RegionTasks.isFolia()) finishLegacyDeath(e);
+      restore(event.getPlayer(), true);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    public void onFoliaDeath(PlayerDeathEvent e) {
-      // Folia consumes the drops as soon as dispatch returns. Reconcile our item here once all
-      // HIGHEST listeners have decided whether the death goes ahead and what it keeps.
-      if (RegionTasks.isFolia()) finishLegacyDeath(e);
-    }
-
-    private void finishLegacyDeath(PlayerDeathEvent e) {
-      final Player p = e.getEntity();
-      final UUID id = p.getUniqueId();
-      if (!areItemsStored(id) && !legacyStates.containsKey(id)) return;
-      final boolean restoreKeptOffhand = !RegionTasks.isFolia() || ownsLegacyShield(p);
-      final boolean hadMarkedTemporaryOffhand =
-          hasTemporaryLegacyShieldMarker(p.getInventory().getItemInOffHand());
-      final ItemStack storedOffhand = storedItems.remove(id);
-      final LegacySwordBlockState removedLegacyState = removeLegacyState(id);
-      if (storedOffhand == null && removedLegacyState == null) return;
-
+    public void onPlayerDeath(PlayerDeathEvent event) {
+      // A late veto keeps the shield and its saved item together. Resolve inventory retention
+      // and the drop list only after all HIGHEST listeners have made their decisions.
+      final Player player = event.getEntity();
+      final UUID id = player.getUniqueId();
+      final ItemStack stored = storedItems.remove(id);
+      final LegacySwordBlockState state = removeLegacyState(id);
+      if (stored == null && state == null) return;
       stopLegacyTaskIfIdle();
+      if (stored == null) return;
 
-      if (storedOffhand == null) {
-        return;
-      }
-
-      if (e.getKeepInventory()) {
-        if (RegionTasks.isFolia()) {
-          e.getDrops().removeIf(ModuleSwordBlocking.this::isTemporaryLegacyShieldDrop);
+      final List<ItemStack> drops = event.getDrops();
+      if (event.getKeepInventory()) {
+        drops.removeIf(item -> ownsLegacyShield(item, state));
+        if (ownsLegacyShield(player.getInventory().getItemInOffHand(), state)) {
+          player.getInventory().setItemInOffHand(stored);
         }
-        if (restoreKeptOffhand) p.getInventory().setItemInOffHand(storedOffhand);
         return;
       }
 
-      final List<ItemStack> drops = e.getDrops();
-      int temporaryShieldDropIndex = -1;
       for (int i = 0; i < drops.size(); i++) {
-        if (isTemporaryLegacyShieldDrop(drops.get(i))) {
-          temporaryShieldDropIndex = i;
-          break;
-        }
-      }
-
-      // Synthetic/manual death events may construct shield drops without preserving item metadata.
-      // If we know the player had our marked temporary shield in offhand, allow a single shield
-      // rewrite.
-      if (temporaryShieldDropIndex < 0
-          && !RegionTasks.isFolia()
-          && hadMarkedTemporaryOffhand
-          && canMarkTemporaryLegacyShield()) {
-        temporaryShieldDropIndex = firstShieldDropIndex(drops);
-      }
-
-      if (temporaryShieldDropIndex >= 0) {
-        if (storedOffhand.getType() == Material.AIR) {
-          drops.remove(temporaryShieldDropIndex);
-        } else {
-          drops.set(temporaryShieldDropIndex, storedOffhand);
-        }
+        if (!ownsLegacyShield(drops.get(i), state)) continue;
+        if (stored.getType() == Material.AIR) drops.remove(i);
+        else drops.set(i, stored);
         return;
       }
-
-      if (storedOffhand.getType() != Material.AIR) {
-        drops.add(storedOffhand);
-      }
-    }
-
-    private int firstShieldDropIndex(List<ItemStack> drops) {
-      for (int i = 0; i < drops.size(); i++) {
-        final ItemStack item = drops.get(i);
-        if (item != null && item.getType() == Material.SHIELD) {
-          return i;
-        }
-      }
-      return -1;
+      if (stored.getType() != Material.AIR) drops.add(stored);
     }
 
     @EventHandler(priority = EventPriority.HIGHEST)
@@ -1072,11 +1018,11 @@ public class ModuleSwordBlocking extends OCMModule {
       final UUID uuid = player.getUniqueId();
       if (!areItemsStored(uuid)) return;
 
+      if (!ownsLegacyShield(player)) {
+        discardLegacyShield(uuid);
+        return;
+      }
       if (RegionTasks.isFolia()) {
-        if (!ownsLegacyShield(player)) {
-          discardLegacyShield(uuid);
-          return;
-        }
         e.setCancelled(true);
         if (!isEnabled(player) || supportsPaperAnimation(player)) restore(player, true);
         return;
@@ -1101,7 +1047,7 @@ public class ModuleSwordBlocking extends OCMModule {
       }
 
       if (isSwapOffhandClick(e) || isTemporaryOffhandShieldClick(e)) {
-        if (RegionTasks.isFolia() && !ownsLegacyShield(player)) {
+        if (!ownsLegacyShield(player)) {
           discardLegacyShield(player.getUniqueId());
           return;
         }
@@ -1135,7 +1081,11 @@ public class ModuleSwordBlocking extends OCMModule {
       }
 
       final ItemStack next = inv.getItem(event.getNewSlot());
-      if (applyConsumableComponent(event.getPlayer(), next)) {
+      final boolean changed =
+          hasBlockingPermission(event.getPlayer())
+              ? applyConsumableComponent(event.getPlayer(), next)
+              : stripConsumable(next);
+      if (changed) {
         inv.setItem(event.getNewSlot(), next);
       }
     }

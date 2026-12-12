@@ -9,10 +9,14 @@ package kernitus.plugin.OldCombatMechanics
 import io.kotest.assertions.withClue
 import io.kotest.common.ExperimentalKotest
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.core.test.Enabled
+import io.kotest.matchers.doubles.plusOrMinus
 import io.kotest.matchers.doubles.shouldBeGreaterThan
 import io.kotest.matchers.doubles.shouldBeLessThan
 import io.kotest.matchers.shouldBe
+import kernitus.plugin.OldCombatMechanics.api.OldCombatMechanicsAPI
 import kernitus.plugin.OldCombatMechanics.module.ModuleSwordBlocking
+import kernitus.plugin.OldCombatMechanics.utilities.Config
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.getPlayerData
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.setPlayerData
 import kotlinx.coroutines.delay
@@ -24,6 +28,7 @@ import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.block.Action
+import org.bukkit.event.entity.EntityDamageByEntityEvent
 import org.bukkit.event.entity.EntityDamageEvent
 import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.inventory.EquipmentSlot
@@ -326,5 +331,80 @@ class PaperSwordBlockingDamageReductionIntegrationTest :
                     module.reload()
                 }
             }
+        }
+
+        for (defenderOverrideOnly in listOf(false, true)) {
+            val rule = if (defenderOverrideOnly) "a defender-only override" else "mixed modesets"
+            test("Paper sword blocking reduces melee damage with $rule")
+                .config(enabledOrReasonIf = {
+                    Enabled(paperDataComponentApiPresent(), "The Paper data component API is absent")
+                }) {
+                    runSync {
+                        val api = checkNotNull(Bukkit.getServicesManager().load(OldCombatMechanicsAPI::class.java))
+                        val original = ocm.config.saveToString()
+                        val attackerFake = FakePlayer(testPlugin)
+                        val permission = defender.addAttachment(ocm, "oldcombatmechanics.swordblock", true)
+                        val allModules = api.getModuleNames()
+                        try {
+                            val enabled = if (defenderOverrideOnly) emptyList() else listOf(module.configName)
+                            ocm.config.set("always_enabled_modules", emptyList<String>())
+                            ocm.config.set("disabled_modules", (allModules - enabled.toSet()).toList())
+                            ocm.config.set("modesets", null)
+                            ocm.config.set("modesets.old", enabled)
+                            ocm.config.set("modesets.new", emptyList<String>())
+                            ocm.config.set("sword-blocking.paper-animation", true)
+                            ocm.config.set("sword-blocking.use-permission", true)
+                            ocm.config.set("sword-blocking.generalDamageReductionAmount", 1)
+                            ocm.config.set("sword-blocking.generalDamageReductionPercentage", 50)
+                            ocm.saveConfig()
+                            Config.reload()
+
+                            attackerFake.spawn(defender.location.clone().add(0.0, 0.0, 2.0))
+                            val attacker = checkNotNull(Bukkit.getPlayer(attackerFake.uuid))
+                            setModeset(attacker, "new")
+                            setModeset(defender, if (defenderOverrideOnly) "new" else "old")
+                            if (defenderOverrideOnly) api.forceEnableModuleForPlayer(defender, module.configName)
+                            module.isEnabled(attacker) shouldBe false
+                            module.isEnabled(defender) shouldBe true
+
+                            // Paper protects players from damage until their client acknowledges loading.
+                            val handle = defender.javaClass.getMethod("getHandle").invoke(defender)
+                            val connection = defenderFake.getConnection(handle)
+                            connection.javaClass.methods.firstOrNull { it.name == "handleAcceptPlayerLoad" }?.let {
+                                it.invoke(
+                                    connection,
+                                    it.parameterTypes
+                                        .single()
+                                        .getConstructor()
+                                        .newInstance(),
+                                )
+                            }
+                            defender.clearActiveItem()
+                            defender.inventory.clear()
+                            equipSword(defender, Material.DIAMOND_SWORD)
+                            rightClickMainHand(defender)
+                            module.isPaperSwordBlocking(defender) shouldBe true
+                            defender.noDamageTicks = 0
+
+                            val healthBefore = defender.health
+                            defender.damage(10.0, attacker)
+                            val hit =
+                                checkNotNull(defender.lastDamageCause as? EntityDamageByEntityEvent) {
+                                    "Expected a melee hit, got ${defender.lastDamageCause}"
+                                }
+                            hit.cause shouldBe EntityDamageEvent.DamageCause.ENTITY_ATTACK
+                            hit.damager shouldBe attacker
+                            defender.health shouldBe (healthBefore - 5.5 plusOrMinus 0.0001)
+                        } finally {
+                            defender.clearActiveItem()
+                            if (defenderOverrideOnly) api.clearModuleOverrideForPlayer(defender, module.configName)
+                            permission.remove()
+                            if (Bukkit.getPlayer(attackerFake.uuid) != null) attackerFake.removePlayer()
+                            ocm.config.loadFromString(original)
+                            ocm.saveConfig()
+                            Config.reload()
+                        }
+                    }
+                }
         }
     })

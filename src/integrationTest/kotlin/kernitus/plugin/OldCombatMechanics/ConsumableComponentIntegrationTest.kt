@@ -29,7 +29,10 @@ import org.bukkit.Material
 import org.bukkit.block.BlockFace
 import org.bukkit.block.BlockState
 import org.bukkit.entity.Player
+import org.bukkit.entity.Zombie
 import org.bukkit.event.block.Action
+import org.bukkit.event.entity.EntityDamageByEntityEvent
+import org.bukkit.event.entity.EntityDamageEvent.DamageCause
 import org.bukkit.event.entity.PlayerDeathEvent
 import org.bukkit.event.inventory.ClickType
 import org.bukkit.event.inventory.InventoryAction
@@ -492,6 +495,83 @@ class ConsumableComponentIntegrationTest :
                     SwordNativeUseChecks.stop(player)
                     attacker.remove()
                     originalGround.update(true, false)
+                }
+            }
+        }
+
+        test("hotbar selection and native sword use respect blocking permission") {
+            if (!requireConsumablePathWhenPresent()) return@test
+
+            withPacketEventsClientVersion(player, "V_1_21_11") {
+                runSync {
+                    val configKey = "sword-blocking.use-permission"
+                    val permission = "oldcombatmechanics.swordblock"
+                    val original = snapshotSection(configKey)
+                    val originalOperator = player.isOp
+                    val attachment = player.addAttachment(testPlugin, permission, false)
+                    val attacker = player.world.spawn(player.location.clone().add(0.0, 0.0, 2.0), Zombie::class.java)
+                    val damage = EntityDamageByEntityEvent(attacker, player, DamageCause.ENTITY_ATTACK, 4.0)
+                    val inventory = player.inventory
+
+                    fun select(slot: Int) {
+                        Bukkit.getPluginManager().callEvent(PlayerItemHeldEvent(player, inventory.heldItemSlot, slot))
+                        inventory.heldItemSlot = slot
+                    }
+
+                    fun useHeldSword() {
+                        // ItemStack.use decides whether the held consumable can enter native use.
+                        val stack = SwordNativeUseChecks.heldStack(inventory.itemInMainHand)
+                        val handle = player.javaClass.getMethod("getHandle").invoke(player)
+                        val level =
+                            player.world.javaClass
+                                .getMethod("getHandle")
+                                .invoke(player.world)
+                        val use =
+                            stack.javaClass.methods.single { method ->
+                                val types = method.parameterTypes
+                                method.name == "use" && types.size == 3 &&
+                                    types[0].isInstance(level) && types[1].isInstance(handle) && types[2].isEnum
+                            }
+                        use.invoke(stack, level, handle, use.parameterTypes[2].enumConstants.first())
+                    }
+
+                    try {
+                        SwordNativeUseChecks.stop(player)
+                        player.isOp = false
+                        ocm.config.set(configKey, true)
+                        swordBlocking.reload()
+
+                        inventory.setItem(1, ItemStack(Material.DIAMOND_SWORD))
+                        select(1)
+                        useHeldSword()
+                        swordBlocking.isPaperSwordBlocking(player) shouldBe false
+
+                        attachment.setPermission(permission, true)
+                        inventory.setItem(2, ItemStack(Material.IRON_SWORD))
+                        select(2)
+                        useHeldSword()
+                        swordBlocking.isPaperSwordBlocking(player) shouldBe true
+                        (swordBlocking.applyPaperBlockingReduction(damage, 4.0) > 0) shouldBe true
+
+                        attachment.setPermission(permission, false)
+                        swordBlocking.applyPaperBlockingReduction(damage, 4.0) shouldBe 0.0
+                        SwordNativeUseChecks.stop(player)
+                        rightClickMainHand(player)
+                        hasConsumableComponent(inventory.itemInMainHand) shouldBe false
+                        useHeldSword()
+                        swordBlocking.isPaperSwordBlocking(player) shouldBe false
+
+                        applyConsumableComponent(inventory.itemInMainHand)
+                        swordBlocking.reload()
+                        hasConsumableComponent(inventory.itemInMainHand) shouldBe false
+                    } finally {
+                        SwordNativeUseChecks.stop(player)
+                        attachment.remove()
+                        player.isOp = originalOperator
+                        attacker.remove()
+                        restoreSection(configKey, original)
+                        swordBlocking.reload()
+                    }
                 }
             }
         }
@@ -1652,11 +1732,8 @@ class ConsumableComponentIntegrationTest :
                     legacyStates.containsKey(player.uniqueId) shouldBe true
                 }
 
-                val drops =
-                    mutableListOf(
-                        ItemStack(Material.SHIELD),
-                        ItemStack(Material.SHIELD),
-                    )
+                val owned = runSync { player.inventory.itemInOffHand.clone() }
+                val drops = mutableListOf(ItemStack(Material.SHIELD), owned)
                 val deathEvent = runSync { syntheticPlayerDeathEvent(player, drops) }
 
                 runSync { Bukkit.getPluginManager().callEvent(deathEvent) }
@@ -1668,6 +1745,7 @@ class ConsumableComponentIntegrationTest :
                     dropsAfter.any { it == null } shouldBe false
                     dropsAfter.count { it?.type == Material.APPLE } shouldBe 1
                     dropsAfter.count { it?.type == Material.SHIELD } shouldBe 1
+                    dropsAfter.first() shouldBe ItemStack(Material.SHIELD)
                     storedItems.containsKey(player.uniqueId) shouldBe false
                     val legacyStates = legacyStatesField.get(swordBlocking) as Map<*, *>
                     legacyStates.containsKey(player.uniqueId) shouldBe false
@@ -1737,7 +1815,7 @@ class ConsumableComponentIntegrationTest :
                 setModeset(player, "old")
                 player.gameMode = GameMode.SURVIVAL
                 player.inventory.setItemInMainHand(ItemStack(Material.DIAMOND_SWORD))
-                player.inventory.setItemInOffHand(ItemStack(Material.SHIELD))
+                player.inventory.setItemInOffHand(ItemStack(Material.APPLE))
                 player.updateInventory()
             }
 
@@ -1749,11 +1827,14 @@ class ConsumableComponentIntegrationTest :
             @Suppress("UNCHECKED_CAST")
             val storedItems = storedItemsField.get(swordBlocking) as MutableMap<UUID, ItemStack>
 
-            withPacketEventsClientVersion(player, "V_1_21_11") {
+            withPacketEventsClientVersion(player, "V_1_20_3") {
+                rightClickMainHand(player)
                 runSync {
-                    storedItems[player.uniqueId] = ItemStack(Material.APPLE)
+                    player.inventory.itemInOffHand.type shouldBe Material.SHIELD
+                    storedItems[player.uniqueId]?.type shouldBe Material.APPLE
                 }
-
+            }
+            withPacketEventsClientVersion(player, "V_1_21_11") {
                 val swapEvent =
                     runSync {
                         PlayerSwapHandItemsEvent(

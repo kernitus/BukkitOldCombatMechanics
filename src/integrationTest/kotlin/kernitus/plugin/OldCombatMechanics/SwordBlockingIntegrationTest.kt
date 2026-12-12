@@ -8,6 +8,7 @@ package kernitus.plugin.OldCombatMechanics
 
 import io.kotest.common.ExperimentalKotest
 import io.kotest.core.spec.style.StringSpec
+import io.kotest.core.test.Enabled
 import io.kotest.core.test.TestScope
 import io.kotest.matchers.shouldBe
 import kernitus.plugin.OldCombatMechanics.module.ModuleSwordBlocking
@@ -23,7 +24,14 @@ import org.bukkit.entity.Entity
 import org.bukkit.entity.EntityType
 import org.bukkit.entity.Item
 import org.bukkit.entity.Player
+import org.bukkit.event.Cancellable
+import org.bukkit.event.EventHandler
+import org.bukkit.event.EventPriority
+import org.bukkit.event.HandlerList
+import org.bukkit.event.Listener
 import org.bukkit.event.block.Action
+import org.bukkit.event.entity.ItemSpawnEvent
+import org.bukkit.event.entity.PlayerDeathEvent
 import org.bukkit.event.player.PlayerDropItemEvent
 import org.bukkit.event.player.PlayerInteractAtEntityEvent
 import org.bukkit.event.player.PlayerInteractEntityEvent
@@ -89,13 +97,13 @@ class SwordBlockingIntegrationTest :
             )
         }
 
-        fun rightClickWithMainHand() =
+        fun rightClickWithMainHand(blocker: Player = player) =
             runSync {
                 val event =
                     PlayerInteractEvent(
-                        player,
+                        blocker,
                         Action.RIGHT_CLICK_AIR,
-                        player.inventory.itemInMainHand,
+                        blocker.inventory.itemInMainHand,
                         null,
                         BlockFace.SELF,
                         EquipmentSlot.HAND,
@@ -123,12 +131,12 @@ class SwordBlockingIntegrationTest :
                 player.world.spawnEntity(player.location.clone().add(1.0, 0.0, 0.0), EntityType.VILLAGER)
             }
 
-        fun forceRestoreViaHotbarChange() =
+        fun forceRestoreViaHotbarChange(blocker: Player = player) =
             runSync {
-                val previous = player.inventory.heldItemSlot
+                val previous = blocker.inventory.heldItemSlot
                 val next = (previous + 1) % 9
-                Bukkit.getPluginManager().callEvent(PlayerItemHeldEvent(player, previous, next))
-                player.inventory.heldItemSlot = previous
+                Bukkit.getPluginManager().callEvent(PlayerItemHeldEvent(blocker, previous, next))
+                blocker.inventory.heldItemSlot = previous
             }
 
         fun paperConsumablePathAvailable(): Boolean =
@@ -502,6 +510,114 @@ class SwordBlockingIntegrationTest :
             }
         }
 
+        val cancellableDeath = Cancellable::class.java.isAssignableFrom(PlayerDeathEvent::class.java)
+        for (decision in DeathDecision.entries) {
+            "temporary sword shield handles ${decision.description}"
+                .config(enabledOrReasonIf = {
+                    Enabled(
+                        decision != DeathDecision.CANCEL || cancellableDeath,
+                        "Player deaths cannot be cancelled on this server",
+                    )
+                }) {
+                    withPaperAnimationEnabled(enabled = false) {
+                        runSync {
+                            val fixture = FakePlayer(plugin)
+                            val location = player.location.clone().add(2.0, 0.0, 2.0)
+                            val world = player.world
+                            val keepInventoryRule =
+                                world.gameRules.first {
+                                    it == "keepInventory" || it.substringAfter(':') == "keep_inventory"
+                                }
+                            val keepInventory = checkNotNull(world.getGameRuleValue(keepInventoryRule))
+                            val original = ItemStack(Material.APPLE, 3)
+                            val ordinaryShield = ItemStack(Material.SHIELD)
+                            val spawned = mutableListOf<Item>()
+                            var death: PlayerDeathEvent? = null
+                            val listener =
+                                object : Listener {
+                                    @EventHandler(priority = EventPriority.HIGHEST)
+                                    fun decide(event: PlayerDeathEvent) {
+                                        if (event.entity.uniqueId != fixture.uuid) return
+                                        death = event
+                                        event.droppedExp = 0
+                                        when (decision) {
+                                            DeathDecision.CANCEL -> {
+                                                Cancellable::class.java.cast(event).isCancelled = true
+                                            }
+
+                                            DeathDecision.KEEP -> {
+                                                event.keepInventory = true
+                                                // Remove ordinary items that the listener has chosen to retain.
+                                                event.drops.removeAll {
+                                                    it == ordinaryShield || it.type == Material.DIAMOND_SWORD
+                                                }
+                                            }
+
+                                            DeathDecision.DROP -> {
+                                                Unit
+                                            }
+                                        }
+                                    }
+
+                                    @EventHandler
+                                    fun observeDrop(event: ItemSpawnEvent) {
+                                        if (death != null &&
+                                            event.location.world == world &&
+                                            event.location.distanceSquared(location) <= 4.0
+                                        ) {
+                                            spawned += event.entity
+                                        }
+                                    }
+                                }
+                            try {
+                                world.setGameRuleValue(keepInventoryRule, "false") shouldBe true
+                                fixture.spawn(location)
+                                val blocker = checkNotNull(Bukkit.getPlayer(fixture.uuid))
+                                blocker.gameMode = GameMode.SURVIVAL
+                                blocker.inventory.setItemInMainHand(ItemStack(Material.DIAMOND_SWORD))
+                                blocker.inventory.setItemInOffHand(original.clone())
+                                blocker.inventory.setItem(9, ordinaryShield.clone())
+                                rightClickWithMainHand(blocker)
+                                blocker.inventory.itemInOffHand.type shouldBe Material.SHIELD
+
+                                Bukkit.getPluginManager().registerEvents(listener, plugin)
+                                blocker.health = 0.0
+                                val event = checkNotNull(death) { "Expected a native death event" }
+                                when (decision) {
+                                    DeathDecision.CANCEL -> {
+                                        blocker.isDead shouldBe false
+                                        forceRestoreViaHotbarChange(blocker)
+                                        blocker.inventory.itemInOffHand shouldBe original
+                                        blocker.inventory.getItem(9) shouldBe ordinaryShield
+                                        spawned shouldBe emptyList()
+                                    }
+
+                                    DeathDecision.KEEP -> {
+                                        event.keepInventory shouldBe true
+                                        blocker.inventory.itemInOffHand shouldBe original
+                                        blocker.inventory.getItem(9) shouldBe ordinaryShield
+                                        event.drops shouldBe emptyList()
+                                        spawned shouldBe emptyList()
+                                    }
+
+                                    DeathDecision.DROP -> {
+                                        event.keepInventory shouldBe false
+                                        val drops = spawned.map(Item::getItemStack)
+                                        drops.filter { it.type == Material.SHIELD } shouldBe listOf(ordinaryShield)
+                                        drops.filter { it.type == Material.APPLE } shouldBe listOf(original)
+                                    }
+                                }
+                            } finally {
+                                HandlerList.unregisterAll(listener)
+                                spawned.forEach(Item::remove)
+                                if (Bukkit.getPlayer(fixture.uuid) != null) fixture.removePlayer()
+                                world.setGameRuleValue(keepInventoryRule, keepInventory)
+                            }
+                        }
+                    }
+                }
+        }
+
         "cancels dropping the temporary shield and restores the stored item (legacy path only)" {
             runSync {
                 player.inventory.setItemInMainHand(ItemStack(Material.DIAMOND_SWORD))
@@ -581,4 +697,12 @@ class SwordBlockingIntegrationTest :
                 player.inventory.itemInOffHand.type shouldBe Material.SHIELD
             }
         }
-    })
+    }) {
+    private enum class DeathDecision(
+        val description: String,
+    ) {
+        CANCEL("a late death cancellation"),
+        KEEP("a late keep-inventory decision"),
+        DROP("native death drops"),
+    }
+}

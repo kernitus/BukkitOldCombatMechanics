@@ -259,7 +259,7 @@ public class EntityDamageByEntityListener extends OCMModule {
     if (!(event instanceof EntityDamageByEntityEvent)) return false;
     final Entity attacker = ((EntityDamageByEntityEvent) event).getDamager();
     final Entity modesetOwner = attacker instanceof HumanEntity ? attacker : victim;
-    if (victim instanceof Player && isForceEnabled(modesetOwner, "sword-blocking")) return true;
+    if (victim instanceof Player && isForceEnabled(victim, "sword-blocking")) return true;
     return (isForceEnabled(attacker, "old-tool-damage")
             || isForceEnabled(modesetOwner, "old-potion-effects")
             || isForceEnabled(modesetOwner, "old-critical-hits"))
