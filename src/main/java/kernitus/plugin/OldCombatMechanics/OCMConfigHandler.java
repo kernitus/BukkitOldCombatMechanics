@@ -35,6 +35,7 @@ import org.bukkit.configuration.file.YamlConfiguration;
 
 public class OCMConfigHandler {
   private static final String CONFIG_NAME = "config.yml";
+  private static final String DISABLE_ARMOUR_SWAPPING = "disable-armour-swapping";
   private static final List<String> OPEN_MAPS =
       Arrays.asList(
           "disable-attack-cooldown.held-item-attack-speeds",
@@ -74,21 +75,58 @@ public class OCMConfigHandler {
       YamlConfiguration defaults,
       Function<YamlConfiguration, T> validate)
       throws IOException, InvalidConfigurationException {
-    final boolean legacyToggles =
-        ModuleLoader.getModules().stream()
-                .anyMatch(module -> oldConfig.contains(module.getConfigName() + ".enabled"))
-            || oldConfig.contains("disable-attack-sounds.enabled")
-            || oldConfig.contains("disable-sword-sweep-particles.enabled");
-    if (!legacyToggles) validateModernAssignments(oldConfig);
-
     final boolean migrateValues =
         CompatibilityCapabilities.canPreserveYamlComments()
             || oldConfig.getBoolean("force-below-1-18-1-config-upgrade", false);
+    final boolean addingArmourSwapping =
+        oldConfig.getInt("config-version") == 79 && defaults.getInt("config-version") == 80;
+    if (addingArmourSwapping) {
+      // Version 79 inherited missing assignment lists from the bundled configuration.
+      if (!oldConfig.contains("disabled_modules")) {
+        final List<String> disabled = defaults.getStringList("disabled_modules");
+        disabled.remove(DISABLE_ARMOUR_SWAPPING);
+        oldConfig.set("disabled_modules", disabled);
+      }
+      if (!oldConfig.contains("always_enabled_modules")) {
+        oldConfig.set("always_enabled_modules", defaults.getStringList("always_enabled_modules"));
+      }
+      if (!oldConfig.contains("modesets")) {
+        // A server assigning everything globally has no modesets to migrate.
+        final Set<String> assigned = validateModernAssignments(oldConfig);
+        if (ModuleLoader.getConfigurableModuleNames().stream()
+            .allMatch(name -> DISABLE_ARMOUR_SWAPPING.equals(name) || assigned.contains(name))) {
+          oldConfig.createSection("modesets");
+        } else {
+          oldConfig.set("modesets", defaults.get("modesets"));
+        }
+      }
+    }
+    if (!migrateValues && addingArmourSwapping) {
+      // Apply only the new assignment in memory, leaving legacy comments intact.
+      if (!validateModernAssignments(oldConfig).contains(DISABLE_ARMOUR_SWAPPING)) {
+        final List<String> disabled = oldConfig.getStringList("disabled_modules");
+        disabled.add(DISABLE_ARMOUR_SWAPPING);
+        oldConfig.set("disabled_modules", disabled);
+      }
+      oldConfig.set("config-version", 80);
+      applyDefaults(oldConfig, defaults);
+      return validate.apply(oldConfig);
+    }
+
+    // Version 79 already uses assignment lists, even if obsolete toggles remain.
+    final boolean legacyToggles =
+        oldConfig.getInt("config-version") < 79
+            && (ModuleLoader.getModules().stream()
+                    .anyMatch(module -> oldConfig.contains(module.getConfigName() + ".enabled"))
+                || oldConfig.contains("disable-attack-sounds.enabled")
+                || oldConfig.contains("disable-sword-sweep-particles.enabled"));
+    if (!legacyToggles) validateModernAssignments(oldConfig);
+
     final YamlConfiguration upgraded;
     if (migrateValues) {
       upgraded = loadDefaults();
       migrateValues(oldConfig, upgraded);
-      migrateModuleLists(oldConfig, upgraded);
+      migrateModuleLists(oldConfig, upgraded, legacyToggles);
       applyDefaults(upgraded, defaults);
     } else {
       upgraded = defaults;
@@ -199,7 +237,7 @@ public class OCMConfigHandler {
     }
   }
 
-  private static void validateModernAssignments(YamlConfiguration config) {
+  private static Set<String> validateModernAssignments(YamlConfiguration config) {
     final Set<String> internalModules =
         new HashSet<>(
             Arrays.asList("modeset-listener", "attack-cooldown-tracker", "entity-damage-listener"));
@@ -220,9 +258,11 @@ public class OCMConfigHandler {
         }
       }
     }
+    return assigned.keySet();
   }
 
-  private void migrateModuleLists(YamlConfiguration oldConfig, YamlConfiguration newConfig) {
+  private void migrateModuleLists(
+      YamlConfiguration oldConfig, YamlConfiguration newConfig, boolean hasLegacyToggles) {
     final Set<String> internalModules =
         new HashSet<>(
             Arrays.asList("modeset-listener", "attack-cooldown-tracker", "entity-damage-listener"));
@@ -272,8 +312,6 @@ public class OCMConfigHandler {
     final List<String> alwaysEnabled = new ArrayList<>();
     final List<String> disabledModules = new ArrayList<>();
 
-    final boolean hasLegacyToggles =
-        moduleNames.stream().anyMatch(name -> oldConfig.contains(name + ".enabled"));
     final Set<String> oldAlways =
         oldConfig.getStringList("always_enabled_modules").stream()
             .map(name -> name.toLowerCase(Locale.ROOT))
@@ -319,11 +357,12 @@ public class OCMConfigHandler {
         continue;
       }
       final String enabledKey = moduleName + ".enabled";
-      if ("attack-range".equals(moduleName)) {
+      if ("attack-range".equals(moduleName) || DISABLE_ARMOUR_SWAPPING.equals(moduleName)) {
         disabledModules.add(moduleName);
         continue;
       }
-      final boolean enabled = !oldConfig.contains(enabledKey) || oldConfig.getBoolean(enabledKey);
+      final boolean enabled =
+          !hasLegacyToggles || !oldConfig.contains(enabledKey) || oldConfig.getBoolean(enabledKey);
 
       if (!enabled) {
         disabledModules.add(moduleName);

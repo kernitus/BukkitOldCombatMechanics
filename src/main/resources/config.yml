@@ -34,6 +34,9 @@ disabled_modules:
   - "chorus-fruit"
   - "old-burn-delay"
   - "attack-range"
+  # Prevents right-clicking armour or elytra from replacing occupied equipment slots.
+  # Players can still equip into empty slots or change equipment through their inventory.
+  - "disable-armour-swapping"
   # Native main-hand player launches only: bows, eggs, snowballs, pearls, splash and experience bottles.
   # Restores 1.8 Gaussian spread, direction and launch speed. Shooter movement stays native.
   - "old-projectile-trajectory"
@@ -664,8 +667,9 @@ update-checker:
   # This is to prevent accidentally resetting the config
   auto-update: true
 
-# Whether to force config upgrade even in Spigot versions below 1.18.1
-# This is not advised, as all the comments would be removed
+# Whether to retain settings during upgrades that would normally reset the config on older servers.
+# These servers cannot preserve comments. The upgrade from version 79 to 80 loads existing settings without
+# rewriting the file unless this option is enabled.
 force-below-1-18-1-config-upgrade: false
 
 # This enables command argument completion when pressing tab
@@ -677,4 +681,4 @@ debug:
   enabled: false
 
 # DO NOT CHANGE THIS NUMBER AS IT WILL RESET YOUR CONFIG
-config-version: 79
+config-version: 80

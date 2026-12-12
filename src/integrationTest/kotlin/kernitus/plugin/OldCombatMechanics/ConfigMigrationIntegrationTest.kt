@@ -13,6 +13,7 @@ import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
 import kernitus.plugin.OldCombatMechanics.module.ModuleFishingRodVelocity
+import kernitus.plugin.OldCombatMechanics.utilities.CompatibilityCapabilities
 import kernitus.plugin.OldCombatMechanics.utilities.Config
 import kernitus.plugin.OldCombatMechanics.utilities.ConfigUtils
 import kernitus.plugin.OldCombatMechanics.utilities.damage.WeaponDamages
@@ -76,6 +77,132 @@ class ConfigMigrationIntegrationTest :
                     backupFile.delete()
                 }
                 Config.reload()
+            }
+        }
+
+        for (assignedPath in listOf(null, "disabled_modules", "always_enabled_modules", "modesets.old")) {
+            test("version 79 upgrade preserves settings and the armour swap assignment in $assignedPath") {
+                runSync {
+                    withConfigFile {
+                        val file = File(ocm.dataFolder, "config.yml")
+                        val config = YamlConfiguration.loadConfiguration(file)
+                        val currentVersion = config.getInt("config-version")
+                        val module = "disable-armour-swapping"
+                        config.set("config-version", 79)
+                        config.set("force-below-1-18-1-config-upgrade", false)
+                        config.set("message-prefix", "&aCustom prefix")
+                        val disabled = config.getStringList("disabled_modules").filterNot { it == module }
+                        config.set("disabled_modules", disabled)
+                        if (assignedPath != null) {
+                            config.set(assignedPath, config.getStringList(assignedPath) + module)
+                        }
+                        config.save(file)
+                        val original = file.readText()
+
+                        Config.reload()
+
+                        ocm.config.getString("message-prefix") shouldBe "&aCustom prefix"
+                        ocm.config.getInt("config-version") shouldBe currentVersion
+                        Config.isModuleDisabled(module) shouldBe
+                            (assignedPath == null || assignedPath == "disabled_modules")
+                        Config.isModuleAlwaysEnabled(module) shouldBe (assignedPath == "always_enabled_modules")
+                        Config.isModuleInAnyModeset(module) shouldBe (assignedPath == "modesets.old")
+                        if (CompatibilityCapabilities.canPreserveYamlComments()) {
+                            YamlConfiguration.loadConfiguration(file).getInt("config-version") shouldBe currentVersion
+                        } else {
+                            file.readText() shouldBe original
+                        }
+                    }
+                }
+            }
+        }
+
+        test("version 79 upgrade ignores obsolete toggles when rewriting assignment lists") {
+            runSync {
+                withConfigFile {
+                    val file = File(ocm.dataFolder, "config.yml")
+                    val config = YamlConfiguration.loadConfiguration(file)
+                    config.set("config-version", 79)
+                    config.set("force-below-1-18-1-config-upgrade", true)
+                    config.set("disabled_modules", config.getStringList("disabled_modules") - "disable-armour-swapping")
+                    config.set("sword-blocking.enabled", false)
+                    config.save(file)
+                    Config.reload()
+
+                    Config.isModuleDisabled("disable-offhand") shouldBe true
+                    Config.isModuleDisabled("disable-armour-swapping") shouldBe true
+                    Config.isModuleInAnyModeset("sword-blocking") shouldBe true
+                }
+            }
+        }
+
+        test("version 79 upgrade retains inherited module assignments") {
+            runSync {
+                withConfigFile {
+                    val file = File(ocm.dataFolder, "config.yml")
+                    val config = YamlConfiguration.loadConfiguration(file)
+                    config.set("config-version", 79)
+                    config.set("force-below-1-18-1-config-upgrade", false)
+                    config.set("disabled_modules", null)
+                    config.set("always_enabled_modules", null)
+                    config.set("modesets", null)
+                    config.save(file)
+                    Config.reload()
+
+                    Config.isModuleDisabled("disable-offhand") shouldBe true
+                    Config.isModuleDisabled("disable-armour-swapping") shouldBe true
+                    Config.isModuleAlwaysEnabled("old-armour-durability") shouldBe true
+                    Config.isModuleInAnyModeset("old-armour-strength") shouldBe true
+                }
+            }
+        }
+
+        test("version 79 upgrade preserves global assignments without adding modesets") {
+            runSync {
+                withConfigFile {
+                    val file = File(ocm.dataFolder, "config.yml")
+                    val config = YamlConfiguration.loadConfiguration(file)
+                    config.set("config-version", 79)
+                    config.set("force-below-1-18-1-config-upgrade", false)
+                    val modes = checkNotNull(config.getConfigurationSection("modesets"))
+                    val global =
+                        config.getStringList("always_enabled_modules") +
+                            modes.getKeys(false).flatMap { modes.getStringList(it) }
+                    config.set("always_enabled_modules", global.distinct())
+                    config.set("disabled_modules", config.getStringList("disabled_modules") - "disable-armour-swapping")
+                    config.set("modesets", null)
+                    config.save(file)
+                    Config.reload()
+
+                    Config.getModesets().isEmpty() shouldBe true
+                    Config.isModuleAlwaysEnabled("old-armour-strength") shouldBe true
+                    Config.isModuleDisabled("disable-armour-swapping") shouldBe true
+                }
+            }
+        }
+
+        test("reload after version 79 migration rejects missing assignments for existing modules") {
+            runSync {
+                withConfigFile {
+                    val file = File(ocm.dataFolder, "config.yml")
+                    val config = YamlConfiguration.loadConfiguration(file)
+                    config.set("config-version", 79)
+                    config.set("force-below-1-18-1-config-upgrade", false)
+                    config.set("disabled_modules", config.getStringList("disabled_modules") - "disable-armour-swapping")
+                    config.save(file)
+                    Config.reload()
+
+                    val edited = YamlConfiguration.loadConfiguration(file)
+                    edited.set("disabled_modules", edited.getStringList("disabled_modules") - "disable-offhand")
+                    edited.save(file)
+                    val original = file.readText()
+
+                    val failure = shouldThrow<IllegalStateException> { Config.reload() }
+
+                    failure.message?.contains("Module not assigned to any list: disable-offhand") shouldBe true
+                    Config.isModuleDisabled("disable-offhand") shouldBe true
+                    file.readText() shouldBe original
+                }
             }
         }
 
@@ -183,7 +310,8 @@ class ConfigMigrationIntegrationTest :
                     val configFile = File(ocm.dataFolder, "config.yml")
                     val oldConfig = YamlConfiguration.loadConfiguration(configFile)
                     val currentVersion = oldConfig.getInt("config-version")
-                    val oldVersion = currentVersion - 1
+                    // Version 68 predates the assignment lists and uses per-module toggles.
+                    val oldVersion = 68
 
                     oldConfig.set("config-version", oldVersion)
                     oldConfig.set("force-below-1-18-1-config-upgrade", true)

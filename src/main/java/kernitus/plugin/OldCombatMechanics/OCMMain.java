@@ -345,6 +345,7 @@ public class OCMMain extends JavaPlugin {
 
     ModuleLoader.addModule(new ModuleSwordBlocking(this));
     ModuleLoader.addModule(new ModuleOldArmourDurability(this));
+    ModuleLoader.addModule(ModuleDisableArmourSwapping.create(this));
 
     ModuleLoader.addModule(new ModuleGoldenApple(this));
     ModuleLoader.addModule(new ModuleFishingKnockback(this));

@@ -247,6 +247,7 @@ object KotestRunner {
                             SwordSweepIntegrationTest::class,
                             PacketCancellationIntegrationTest::class,
                             EnderpearlCooldownIntegrationTest::class,
+                            ArmourSwappingIntegrationTest::class,
                             SpigotFunctionChooserIntegrationTest::class,
                             PacketLifecycleIntegrationTest::class,
                             ChorusFruitIntegrationTest::class,
