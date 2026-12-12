@@ -5,18 +5,25 @@
  */
 package kernitus.plugin.OldCombatMechanics.module;
 
+import com.cryptomorin.xseries.XSound;
 import io.papermc.paper.event.player.PlayerItemCooldownEvent;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Material;
+import org.bukkit.SoundCategory;
+import org.bukkit.Statistic;
 import org.bukkit.entity.EnderPearl;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
@@ -28,9 +35,11 @@ import org.bukkit.event.block.Action;
 import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerStatisticIncrementEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.projectiles.ProjectileSource;
+import org.bukkit.util.Vector;
 
 /** Allows you to throw enderpearls as often as you like, not only after a cooldown. */
 public class ModuleDisableEnderpearlCooldown extends OCMModule {
@@ -51,7 +60,7 @@ public class ModuleDisableEnderpearlCooldown extends OCMModule {
   private static final class Cooldown {
     final int seconds;
     final String message;
-    final Map<UUID, Long> lastLaunched;
+    final Map<UUID, Instant> lastLaunched;
 
     Cooldown(int seconds, String message, Cooldown previous) {
       this.seconds = seconds;
@@ -234,7 +243,7 @@ public class ModuleDisableEnderpearlCooldown extends OCMModule {
 
     // On older servers the cooldown cannot be vetoed independently of the launch.
     e.setCancelled(true);
-    replaceLegacyPearl(player, uuid, current);
+    replaceLegacyPearl(player, uuid, current, e.getEntity().getVelocity());
   }
 
   @EventHandler(priority = EventPriority.MONITOR)
@@ -257,7 +266,7 @@ public class ModuleDisableEnderpearlCooldown extends OCMModule {
       }
     }
     if (!e.isCancelled() && current.seconds > 0)
-      current.lastLaunched.put(player.getUniqueId(), clock.instant().getEpochSecond());
+      current.lastLaunched.put(player.getUniqueId(), clock.instant());
   }
 
   private Player getEnabledPearlShooter(Projectile projectile) {
@@ -266,7 +275,7 @@ public class ModuleDisableEnderpearlCooldown extends OCMModule {
     return shooter instanceof Player && isEnabled((Player) shooter) ? (Player) shooter : null;
   }
 
-  private void replaceLegacyPearl(Player player, UUID uuid, Cooldown current) {
+  private void replaceLegacyPearl(Player player, UUID uuid, Cooldown current, Vector velocity) {
     final boolean creative = player.getGameMode() == GameMode.CREATIVE;
     final PlayerInventory inventory = player.getInventory();
     final ItemStack mainHand = inventory.getItemInMainHand();
@@ -275,14 +284,82 @@ public class ModuleDisableEnderpearlCooldown extends OCMModule {
         isEnderPearl(mainHand) ? mainHand : isEnderPearl(offHand) ? offHand : null;
     if (!creative && item == null) return;
 
-    if (current.seconds > 0) current.lastLaunched.put(uuid, clock.instant().getEpochSecond());
     ignoredPlayers.add(uuid);
     try {
-      player.launchProjectile(EnderPearl.class, player.getEyeLocation().getDirection().multiply(2));
+      // Older CraftBukkit returns a wrapper even when another listener cancels insertion.
+      if (!player.launchProjectile(EnderPearl.class, velocity).isValid()) return;
     } finally {
       ignoredPlayers.remove(uuid);
     }
+    if (current.seconds > 0) current.lastLaunched.put(uuid, clock.instant());
     if (!creative) item.setAmount(item.getAmount() - 1);
+    if (fromNativePearlUse()) {
+      // Cancelling the native launch skips the successful throw's sound and use statistic.
+      final float pitch = 0.4F / (0.8F + ThreadLocalRandom.current().nextFloat() * 0.4F);
+      player
+          .getWorld()
+          .playSound(
+              player.getLocation(),
+              XSound.ENTITY_ENDER_PEARL_THROW.get(),
+              SoundCategory.NEUTRAL,
+              0.5F,
+              pitch);
+      LegacyPearlStatistic.award(player);
+    }
+  }
+
+  /** Bukkit's statistic setter does not update native objectives or fire the increment event. */
+  private static final class LegacyPearlStatistic {
+    private static final LegacyPearlStatistic NATIVE_AWARD = resolve();
+
+    private final Method playerHandle;
+    private final Method increment;
+    private final Object statistic;
+
+    private LegacyPearlStatistic() throws ReflectiveOperationException {
+      final String craft = Bukkit.getServer().getClass().getPackage().getName();
+      playerHandle = Class.forName(craft + ".entity.CraftPlayer").getMethod("getHandle");
+      final Method lookup =
+          Class.forName(craft + ".CraftStatistic")
+              .getMethod("getMaterialStatistic", Statistic.class, Material.class);
+      statistic = lookup.invoke(null, Statistic.USE_ITEM, Material.ENDER_PEARL);
+      final Class<?> playerType = playerHandle.getReturnType();
+      final Class<?> statisticType = lookup.getReturnType();
+      final Method modern =
+          Reflector.getMethod(playerType, "awardStat", statisticType.getSimpleName());
+      increment = modern != null ? modern : playerType.getMethod("b", statisticType);
+    }
+
+    private static LegacyPearlStatistic resolve() {
+      try {
+        return new LegacyPearlStatistic();
+      } catch (ReflectiveOperationException | LinkageError | SecurityException unavailable) {
+        Messenger.warn("Could not initialise the legacy pearl statistic award: %s", unavailable);
+        return null;
+      }
+    }
+
+    private static void award(Player player) {
+      final LegacyPearlStatistic access = NATIVE_AWARD;
+      if (access != null) {
+        try {
+          access.increment.invoke(access.playerHandle.invoke(player), access.statistic);
+          return;
+        } catch (InvocationTargetException failure) {
+          throw new IllegalStateException(
+              "Could not award the native pearl use statistic", failure.getCause());
+        } catch (IllegalAccessException unavailable) {
+          // The native method did not run, so the public fallback can still record the throw.
+        }
+      }
+      final int previous = player.getStatistic(Statistic.USE_ITEM, Material.ENDER_PEARL);
+      if (previous == Integer.MAX_VALUE) return;
+      final PlayerStatisticIncrementEvent event =
+          new PlayerStatisticIncrementEvent(
+              player, Statistic.USE_ITEM, previous, previous + 1, Material.ENDER_PEARL);
+      Bukkit.getPluginManager().callEvent(event);
+      if (!event.isCancelled()) player.incrementStatistic(Statistic.USE_ITEM, Material.ENDER_PEARL);
+    }
   }
 
   private boolean isEnderPearl(ItemStack itemStack) {
@@ -305,9 +382,10 @@ public class ModuleDisableEnderpearlCooldown extends OCMModule {
   }
 
   private long getRemaining(Cooldown current, UUID playerUUID) {
-    final Long lastLaunch = current.lastLaunched.get(playerUUID);
+    final Instant lastLaunch = current.lastLaunched.get(playerUUID);
     if (lastLaunch == null) return 0;
-    final long remaining = current.seconds - (clock.instant().getEpochSecond() - lastLaunch);
+    final long elapsed = Math.max(0, Duration.between(lastLaunch, clock.instant()).getSeconds());
+    final long remaining = current.seconds - elapsed;
     if (remaining > 0) return remaining;
     current.lastLaunched.remove(playerUUID, lastLaunch);
     return 0;

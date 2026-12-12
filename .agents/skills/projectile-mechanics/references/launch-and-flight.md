@@ -18,7 +18,7 @@
 
 - A Paper item cooldown event can preserve the native pearl projectile. Bukkit cooldown writes can also fire that event, so veto only attributed native pearl use.
 - Paper 1.9 consumes the item and applies cooldown before launch. Check the configured cooldown on item interaction and clear the native tracker only on an attributed launch. Preserve a different cooldown written by another listener and leave native behaviour intact when the tracker is unavailable.
-- Paper with Bukkit cooldown support but no Paper cooldown event retains the legacy replacement route.
+- Paper with Bukkit cooldown support but no Paper cooldown event retains the legacy replacement route. Carry the original launch velocity into the replacement and measure cooldowns from the full launch timestamp. Only successful replacements consume an item or start the cooldown. Restore the throw sound and use statistic for successful native throws.
 
 ## Useful checks
 

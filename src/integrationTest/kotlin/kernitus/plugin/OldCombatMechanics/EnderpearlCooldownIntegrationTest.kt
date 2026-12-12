@@ -16,6 +16,7 @@ import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.Statistic
 import org.bukkit.block.Block
 import org.bukkit.entity.EnderPearl
 import org.bukkit.entity.Player
@@ -26,10 +27,12 @@ import org.bukkit.event.Listener
 import org.bukkit.event.entity.ProjectileLaunchEvent
 import org.bukkit.event.inventory.InventoryType
 import org.bukkit.event.player.PlayerInteractEvent
+import org.bukkit.event.player.PlayerStatisticIncrementEvent
 import org.bukkit.inventory.EquipmentSlot
 import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.java.JavaPlugin
+import org.bukkit.util.Vector
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -235,6 +238,126 @@ class EnderpearlCooldownIntegrationTest :
             }
         }
 
+        test("a legacy replacement keeps the native pearl's launch velocity")
+            .config(
+                enabledOrReasonIf = {
+                    Enabled(!nativeCooldownEvent && !earlyCooldown, "Server preserves the original pearl")
+                },
+            ) {
+                withConfig(cooldownSeconds = 0, showMessage = false) {
+                    val listener = object : Listener {}
+                    var nativeVelocity: Vector? = null
+                    Bukkit.getPluginManager().registerEvent(
+                        ProjectileLaunchEvent::class.java,
+                        listener,
+                        EventPriority.LOWEST,
+                        { _, raw ->
+                            val pearl = (raw as ProjectileLaunchEvent).entity
+                            if (nativeVelocity == null && pearl is EnderPearl && pearl.shooter == player) {
+                                nativeVelocity = pearl.velocity
+                            }
+                        },
+                        testPlugin,
+                    )
+                    try {
+                        throwPearl(4).single().velocity shouldBe checkNotNull(nativeVelocity)
+                    } finally {
+                        HandlerList.unregisterAll(listener)
+                    }
+                }
+            }
+
+        test("cancelling a legacy replacement leaves the pearl and cooldown untouched")
+            .config(
+                enabledOrReasonIf = {
+                    Enabled(!nativeCooldownEvent && !earlyCooldown, "Server preserves the original pearl")
+                },
+            ) {
+                withConfig(cooldownSeconds = 5, showMessage = false) {
+                    fun useCount() = player.getStatistic(Statistic.USE_ITEM, Material.ENDER_PEARL)
+                    val initialUseCount = useCount()
+                    val criteria =
+                        if (Reflector.getMethod(Material::class.java, "getKey", 0) == null) {
+                            "stat.useItem.minecraft.ender_pearl"
+                        } else {
+                            "minecraft.used:minecraft.ender_pearl"
+                        }
+                    val objective =
+                        checkNotNull(Bukkit.getScoreboardManager())
+                            .mainScoreboard
+                            .registerNewObjective("ocm_pearl_tests", criteria)
+                    val listener = object : Listener {}
+                    var launches = 0
+                    Bukkit.getPluginManager().registerEvent(
+                        ProjectileLaunchEvent::class.java,
+                        listener,
+                        EventPriority.NORMAL,
+                        { _, raw ->
+                            val launch = raw as ProjectileLaunchEvent
+                            if (launch.entity is EnderPearl && launch.entity.shooter == player && ++launches == 2) {
+                                launch.isCancelled = true
+                            }
+                        },
+                        testPlugin,
+                    )
+                    try {
+                        try {
+                            throwPearl(4).size shouldBe 0
+                            launches shouldBe 2
+                            player.inventory.itemInMainHand.amount shouldBe 4
+                            module.getEnderpearlCooldown(player.uniqueId) shouldBe 0
+                            useCount() shouldBe initialUseCount
+                            objective.getScore(player.name).score shouldBe 0
+                        } finally {
+                            HandlerList.unregisterAll(listener)
+                        }
+                        throwPearl(4).size shouldBe 1
+                        player.inventory.itemInMainHand.amount shouldBe 3
+                        module.getEnderpearlCooldown(player.uniqueId) shouldBe 5
+                        useCount() shouldBe initialUseCount + 1
+                        objective.getScore(player.name).score shouldBe 1
+                    } finally {
+                        objective.unregister()
+                    }
+                }
+            }
+
+        test("a legacy replacement honours a listener veto of the pearl use statistic")
+            .config(
+                enabledOrReasonIf = {
+                    Enabled(!nativeCooldownEvent && !earlyCooldown, "Server preserves the original pearl")
+                },
+            ) {
+                withConfig(cooldownSeconds = 0, showMessage = false) {
+                    val initialUseCount = player.getStatistic(Statistic.USE_ITEM, Material.ENDER_PEARL)
+                    val listener = object : Listener {}
+                    var notifications = 0
+                    Bukkit.getPluginManager().registerEvent(
+                        PlayerStatisticIncrementEvent::class.java,
+                        listener,
+                        EventPriority.NORMAL,
+                        { _, raw ->
+                            val increase = raw as PlayerStatisticIncrementEvent
+                            if (increase.player == player &&
+                                increase.statistic == Statistic.USE_ITEM &&
+                                increase.material == Material.ENDER_PEARL
+                            ) {
+                                notifications++
+                                increase.isCancelled = true
+                            }
+                        },
+                        testPlugin,
+                    )
+                    try {
+                        throwPearl(4).size shouldBe 1
+                        notifications shouldBe 1
+                        player.getStatistic(Statistic.USE_ITEM, Material.ENDER_PEARL) shouldBe initialUseCount
+                    } finally {
+                        HandlerList.unregisterAll(listener)
+                    }
+                }
+            }
+
         test("an old native pearl off-hand use respects an earlier veto and charges only that hand")
             .config(enabledOrReasonIf = { Enabled(earlyCooldown, "Server has the newer cooldown API") }) {
                 withConfig(cooldownSeconds = 5, showMessage = false) {
@@ -355,11 +478,18 @@ class EnderpearlCooldownIntegrationTest :
             }
         }
 
-        test("cooldown expires after real time and throw becomes allowed again") {
+        test("cooldown waits for a full second across a clock second boundary") {
             withConfig(cooldownSeconds = 1, showMessage = false) {
+                clockField.set(module, Clock.offset(initialClock, Duration.ofMillis(950)))
                 throwPearl(16).size shouldBe 1
                 throwPearl(15).size shouldBe 0
-                clockField.set(module, Clock.offset(initialClock, Duration.ofSeconds(1)))
+                clockField.set(module, Clock.offset(initialClock, Duration.ofMillis(1000)))
+                module.getEnderpearlCooldown(player.uniqueId) shouldBe 1
+                throwPearl(15).size shouldBe 0
+                player.inventory.itemInMainHand.amount shouldBe 15
+                clockField.set(module, Clock.offset(initialClock, Duration.ofMillis(1949)))
+                module.getEnderpearlCooldown(player.uniqueId) shouldBe 1
+                clockField.set(module, Clock.offset(initialClock, Duration.ofMillis(1950)))
                 module.getEnderpearlCooldown(player.uniqueId) shouldBe 0
                 throwPearl(15).size shouldBe 1
                 player.inventory.itemInMainHand.amount shouldBe 14
