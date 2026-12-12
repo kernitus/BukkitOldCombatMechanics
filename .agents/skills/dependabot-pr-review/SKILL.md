@@ -1,17 +1,17 @@
 ---
 name: dependabot-pr-review
-description: Use for Dependabot PRs, dependency bumps, Gradle or Maven dependency updates, GitHub Actions updates, dependency changelog/licence/release-note review, JVM/classfile checks, and validation recommendations.
+description: Use for Dependabot PRs, dependency bumps, Gradle or Maven dependency updates, GitHub Actions updates, dependency changelog/licence/release-note review, JVM/classfile checks, and dependency validation recommendations.
 ---
 
 # Dependabot PR Review
 
 Use this skill when reviewing dependency or workflow version updates. Keep the review evidence-based, scoped to the changed dependency, and explicit about what must be checked before merge.
 
-## Cross-load related skills
+## Related checks
 
-- Use `integration-test-verification` for integration-test matrix selection, compact failure triage, Kotest registration, or any full integration log hand-off.
-- Use `compatibility-strategy` for Java 8, Bukkit/Paper/Spigot, NMS/reflection, PacketEvents, fake-player, or API compatibility concerns.
-- Use `release-readiness-review` for licence, shaded dependency, release-note, publishing, or asset-impact questions.
+- Use [integration-test-verification](../integration-test-verification/SKILL.md) for integration-test matrix selection, compact failure triage, Kotest registration, or any full integration log hand-off.
+- Use [compatibility-strategy](../compatibility-strategy/SKILL.md) for Java 8, Bukkit/Paper/Spigot, NMS/reflection, PacketEvents, fake-player, or API compatibility concerns.
+- Use [release-readiness-review](../release-readiness-review/SKILL.md) for licence, shaded dependency, release-note, publishing, or asset-impact questions.
 
 ## Review workflow
 

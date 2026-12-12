@@ -1,17 +1,17 @@
 # Remaining public API audit
 
-Evaluated on 26 October 2026 for slice 7 of the Paper API first compatibility work. Retain the existing adapters in all areas below. No production or test code changes are justified by the inspected public contracts. This closes the bounded API audit; it does not certify every retained internal implementation against future server changes.
+Retain each adapter until the public API supplies the capability identified below. Recheck that gap when the target API changes.
 
 ## Evidence boundary
 
-Inspected the pinned `paper-api:26.3.build.223-stable` class signatures and bytecode, the local Paper 26.3 server bytecode, the repository implementations, and the official references linked below. The online 26.3 Javadocs currently report differing build numbers; moving `main` source links are supporting references. The local artefacts identify the exact inspected implementation:
+The audit inspected `paper-api:26.3.build.223-stable`, local Paper 26.3 server bytecode, repository implementations and the official references below. Online Javadocs and moving source links can differ from the inspected artefacts.
 
 | Artefact | SHA-256 |
 | --- | --- |
 | `run/26.3/libraries/io/papermc/paper/paper-api/26.3.build.223-stable/paper-api-26.3.build.223-stable.jar` | `fa309e1f97827079ab40df93d4e5c6dd570137d13623b4655b0693eb0c27f226` |
 | `run/26.3/versions/26.3/paper-26.3.jar` | `6552d037cb5ead1634498cf28d5ac2d63ffee9125867b47db5de8b2e48c4756d` |
 
-Use `javap -p -classpath <api-jar> <class>` for the public surface and `javap -c -p -classpath <server-jar> <class>` for the implementation evidence below. These commands and `sha256sum` completed successfully. No server tests were run for this documentation-only result, as permitted by slice 7. Existing tests named below are future conversion gates, not newly claimed passes. Paper 1.9.4 remains the approved representative of the 1.9 family.
+Use `javap -p -classpath <api-jar> <class>` for the public surface and `javap -c -p -classpath <server-jar> <class>` for the implementation evidence below. Verify artefact hashes with `sha256sum`. Run the relevant tests before replacing an adapter. Paper 1.9.4 remains the approved representative of the 1.9 family.
 
 ## Same-entity projectile insertion
 

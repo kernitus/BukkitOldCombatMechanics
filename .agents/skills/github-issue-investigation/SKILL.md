@@ -1,61 +1,22 @@
 ---
 name: github-issue-investigation
-description: Use for GitHub issue triage and local investigation, including gh issue workflows, picking a fresh issue, reproducing issue reports, and planning regression coverage.
+description: Investigate GitHub issues locally, select a fresh report, reproduce a bug or identify durable regression coverage before implementation.
 ---
 
-# GitHub Issue Investigation
+# GitHub issue investigation
 
-Use this skill when investigating GitHub issues locally, especially bug reports that may need reproduction and durable regression coverage before any fix is attempted.
+Use GitHub read-only for investigation. Keep findings in chat unless the user requests a file. An actionable report alone does not authorise a fix or any external action.
 
-## Default posture
+## Select the report
 
-- Treat GitHub as read-only by default.
-- `gh issue list` and `gh issue view` are allowed for investigation.
-- Do not comment, label, assign, close, edit milestones, or otherwise mutate public GitHub state unless the user explicitly asks later.
-- Keep findings chat-only by default; do not create plans, state files, or persistent notes unless the user asks.
-- Try to reproduce before fixing. Prefer a regression test that can remain in the repository when practical.
-- After local findings, let the user decide whether to fix, comment, or abandon the issue.
+For a supplied number or URL, inspect that issue with `gh issue view`. Summarise the expected and observed behaviour, relevant environment and configuration, missing information, affected code and existing tests. Flag duplicates, support requests, feature requests and reports awaiting more information. Explain whether local reproduction is worthwhile.
 
-## When an issue number or URL is provided
+When asked to find a fresh issue, use `gh issue list` and offer about three to five candidates with numbers, titles, affected areas, feasibility and obstacles. Prefer observable failures with enough detail to reproduce. No positive label is required. Exclude issues awaiting testing or reporter feedback, duplicates, support and feature requests, assigned or active work, and cases that require unavailable private infrastructure, clients or GitHub changes.
 
-Inspect that specific issue with `gh issue view`. Summarise:
+## Reproduce and report
 
-- reported behaviour and expected behaviour;
-- environment, configuration, server, plugin, or version hints;
-- missing information that would affect local reproduction;
-- related code paths and existing tests worth checking;
-- a local reproduction recommendation, including the narrowest likely test or manual scenario.
+Trace the smallest failing case and reproduce it before changing production code where practical. Distinguish the reported symptoms, observed results and hypotheses. Recommend a regression test that can stay in the repository. Explain any limits of a synthetic event, unit test or manual check.
 
-Avoid changing GitHub state while doing this. If the issue is clearly a duplicate, support question, feature request, or waiting for reporter information, report that and explain whether local investigation is still worthwhile.
-
-## When no issue is provided
-
-Use `gh issue list` to build a shortlist rather than choosing silently. Present about 3-5 candidate issues with:
-
-- issue number and title;
-- why the issue looks actionable;
-- likely affected area;
-- reproduction feasibility;
-- reasons to avoid it, if any.
-
-Do not require or prefer positive labels. Actively avoid issues labelled exactly `awaiting testing` or effectively equivalent, because those are usually awaiting reporter or user verification rather than fresh local investigation.
-
-Prefer issues with observable broken behaviour and enough detail to reproduce. Avoid issues that are obvious duplicates, support questions, feature requests, waiting on reporter information, already assigned or visibly in progress, dependent on unavailable external services, private servers, client-only behaviour, or anything requiring GitHub-side mutation before local investigation can proceed.
-
-## Reproduction and coverage
-
-- Reproduce before implementing a fix where practical.
-- Prefer integration tests when the behaviour depends on Bukkit/Paper server behaviour, plugin lifecycle, events, fake players, PacketEvents, or cross-version compatibility.
-- Use or trigger `integration-test-verification` for integration-test matrix selection, runs, Kotest registration, compact result triage, and failure investigation.
-- Respect the repository rule that root and user-facing agents must not read full `build/integration-test-logs/*.log` files directly; use compact summaries first and delegate log inspection only when needed.
-- If integration coverage is not feasible, explain why and propose the next best durable coverage, such as a focused unit-level test, synthetic event test, or documented manual reproduction.
-
-## Routing after investigation
-
-Keep this skill investigation-focused. If the user later requests a fix:
-
-- use `TDD` for repro-test-first work;
-- use `Planner` when the fix needs planned multi-step work or broader design decisions;
-- use `BuildReview` for small standalone quick changes.
-
-Do not start a fix, comment on GitHub, or create persistent planning artefacts merely because an issue looks actionable.
+- For server events, plugin interaction, fake players or version differences, prefer [integration testing](../integration-test-verification/SKILL.md). Use [compatibility strategy](../compatibility-strategy/SKILL.md) when the failure depends on a server capability.
+- For a configuration-dependent report, check [module configuration](../module-config-change/SKILL.md) before assuming a module was active.
+- If the user authorises a fix, follow the [implementation and skill routing rules](../../../AGENTS.md) for the affected behaviour. Treat posting, labelling, assigning, closing or otherwise changing an issue as separate actions requiring explicit authorisation.

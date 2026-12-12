@@ -1,66 +1,14 @@
 ---
 name: pr-draft-summary
-description: Use when drafting pull-request titles, descriptions, change summaries, risk notes, validation sections, or reviewer handoff text; do not use for implementation design, release publishing checks, or raw test failure triage.
+description: Draft PR titles, descriptions, change summaries, reviewer notes, risks and validation sections for completed work.
 ---
 
-# PR Draft Summary
+# Pull request summaries
 
-Use this skill to turn completed work into reviewer-facing prose. Keep wording concise, accurate, and in British English.
+Use British English and lead with the affected behaviour. Ground the title and description in the actual changes. Keep unresolved design choices separate from completed work. Drafting does not authorise posting.
 
-## When to use
+- **Summary**. Explain the effect on players, server owners or integrators before the implementation. Distinguish behaviour changes from configuration and documentation changes.
+- **Validation**. Give the commands actually run and their outcomes. Identify versions exercised, skips and missing coverage. Explain omitted checks.
+- **Risks and follow-up**. Call out compatibility limits, migration requirements and decisions reviewers need to make. Keep local paths and private diagnostics out of shared prose.
 
-- Drafting a PR title or body.
-- Summarising changes after a slice or branch of work.
-- Writing reviewer notes, risk notes, validation sections, or follow-up items.
-- Turning technical details into a changelog-style summary.
-
-## When not to use
-
-- Do not use before implementation decisions are made; use the relevant implementation skill first.
-- Do not use for release readiness unless the requested output is a PR description; use `release-readiness-review` for release checks.
-- Do not use to interpret raw integration test failures; use `integration-test-verification`.
-
-## Preferred structure
-
-```markdown
-## Summary
-- 
-- 
-
-## Validation
-- 
-
-## Risks / notes
-- 
-```
-
-## Conventional commit prompt
-
-When asked for a commit message, use conventional commits format, for example:
-
-```text
-docs: add repo-local agent skill guidance
-```
-
-## Reviewer handoff checklist
-
-- Name the changed area before the mechanism.
-- Mention validation commands exactly as run.
-- If validation was not run, say why.
-- Separate behaviour changes from documentation/configuration changes.
-- Avoid overstating coverage; note known gaps plainly.
-
-## Example phrasing
-
-```markdown
-## Summary
-- Added repo-local agent skills for integration-test verification, compatibility strategy, module config changes, release readiness, and PR summaries.
-- Slimmed root `AGENTS.md` to always-on rules plus routing guidance, with historical details relocated into skill references.
-
-## Validation
-- Checked skill frontmatter and folder-name matches.
-- Confirmed no plugin runtime files changed.
-
-## Risks / notes
-- opencode must be restarted before new or changed skills are available in a running session.
-```
+Use [integration testing](../integration-test-verification/SKILL.md) to investigate unclear results, [commit preparation](../commit-preparation/SKILL.md) for commit subjects, [user-facing changelog](../user-facing-changelog/SKILL.md) for release prose and [release readiness](../release-readiness-review/SKILL.md) for publishing checks.

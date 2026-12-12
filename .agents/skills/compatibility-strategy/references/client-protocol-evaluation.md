@@ -1,6 +1,6 @@
 # Client protocol API evaluation
 
-Evaluated on 26 October 2026 for the Paper API first compatibility work, slice 6. Retain the existing sword-blocking PacketEvents lookup. No deployment has enough observed original-client evidence to select the public replacement yet. This is a bounded research result; the translation matrix has not passed.
+Keep the PacketEvents lookup for sword blocking until real connections establish which protocol the public API reports across the translation matrix.
 
 ## Public capability
 
@@ -18,7 +18,7 @@ This establishes the getter's implementation independently of PacketEvents. It d
 
 The repository's `ConsumableComponentIntegrationTest` creates PacketEvents users and sets client-version enums explicitly. Its old, modern and unknown classifications exercise OCM branching. They do not represent actual handshakes or prove translation semantics. `FakePlayer` connections likewise cannot establish a real client's protocol or rendering.
 
-A bounded search of `run`, `build/test-servers` and `scripts` found no ViaVersion or ViaBackwards plugin jar, complete Velocity or BungeeCord proxy, proxy configuration, or playable client fixture. Bundled `velocity-native`, `bungeecord-chat`, Adventure ViaVersion integration and PacketEvents ViaVersion helper classes are libraries, not those fixtures. No client or proxy was provisioned for this research.
+Use real clients and the relevant translator or proxy for each observation. Bundled integration libraries cannot exercise those deployments on their own.
 
 | Required connection | Old client observation | Current client observation | Provider comparison |
 | --- | --- | --- | --- |
@@ -50,4 +50,4 @@ Reload cleans owned item state; quit restores legacy offhand state and strips ow
 
 Existing `ConsumableComponentIntegrationTest` cases cover old-client shield fallback, unknown version with a User, a missing resolver, modern consumable activation, reload toggles and quit component cleanup. Those classifications and quit events are synthetic. `PacketLifecycleIntegrationTest` injects acquisition, load, initialisation, registration, unregistration and termination failures, then reloads and checks native combat. It does not assert original-client protocol discovery during those failures.
 
-These suites were exercised in earlier slices; this documentation-only slice does not claim a new integration run. The absent public API path has no production call to validate. Public missing-API and `-1` tests, real reconnect observations, and backend/proxy protocol comparisons remain prerequisites for any future provider selection. The earlier Paper 1.12 reload interaction failure was caused by native login immunity in the test fixture. Commit `007f171f` waits for that immunity to expire: all 14 focused interaction cases pass on each of the five validation versions, and the combined Paper 1.12 selection reports 95 passed, zero failed and one explicit capability skip. This fixture correction provides no additional real-client protocol evidence.
+Before changing provider, test an absent public API and the unknown value `-1`, observe real reconnects and compare the reported protocols across the deployments above.

@@ -1,61 +1,23 @@
 ---
 name: compatibility-strategy
-description: Use for Java 8 backports, Bukkit/Paper version differences, NMS/reflection, PacketEvents compatibility, fake-player implementation choices, and feature-detection design; do not use for release publishing, PR wording, or simple test-running decisions.
+description: Choose and verify Java 8, Paper and fork compatibility paths, including optional APIs, NMS, reflection, PacketEvents, legacy servers and fake players.
 ---
 
-# Compatibility Strategy
+# Compatibility strategy
 
-Use this skill when a change must behave across legacy and modern Bukkit/Paper versions or across different Java runtimes.
+Identify the operation the plugin needs and the earliest runtime that will load the affected class. Check the pinned API and the actual server implementations on either side of the capability boundary. Backports make version numbers unreliable evidence.
 
-## When to use
+## Choosing an implementation
 
-- Java 8 source compatibility or dependency updates that might introduce newer APIs.
-- NMS, CraftBukkit, Paper, PacketEvents, XSeries, or reflection-sensitive changes.
-- Fake-player internals, attack delivery, fire ticks, entity ticking, or synthetic network plumbing.
-- Decisions about feature detection versus hard-coded Minecraft version checks.
-- Fallback behaviour on Paper and compatible forks, including legacy 1.12 and 1.9 or modern servers.
+1. Use a supported public API when it provides the required behaviour. Check the [public API audit](references/public-api-audit.md) before changing native projectile insertion, launch identity or movement, damage and regeneration attribution, or blocking recalculation. Recheck the documented gaps against the target runtime.
+2. On types present everywhere, prefer a direct call with a cached, narrow linkage fallback such as `NoSuchMethodError`. Keep reflective invocation off hot paths when a direct call is safe.
+3. Isolate optional classes and incompatible signatures behind adapters so legacy JVMs can load the caller. Prefer `utilities.reflection.Reflector` for native access. Avoid hard-coded versioned class names where discovery works. Document the missing public operation and preserve working legacy adapters.
+4. Select each capability independently. A public success must never initialise its internal fallback. Only fall back after a compatibility failure. As in `SpigotFunctionChooser`, propagate ordinary logic failures without attempting the action twice. Contain unavailable adapters and give actionable diagnostics.
+5. Keep Java compilation at `--release 8` and Kotlin at `-Xjdk-release=1.8` for production. Avoid newer JDK APIs such as collection factories and `Stream.toList()` even when the build JDK provides them.
 
-## When not to use
+## When to follow another route
 
-- Do not use for release asset or publishing checks; use `release-readiness-review`.
-- Do not use for config/modeset-only changes unless compatibility affects the implementation; use `module-config-change` first.
-- Do not use for PR prose only; use `pr-draft-summary`.
-
-## Required stance
-
-- Require Paper or compatible forks; plain Spigot and CraftBukkit are rejected at startup. Use the owning region for Folia entity and block operations. Keep Bukkit scheduling on ordinary Paper.
-- Prefer direct supported APIs when present. A successful public path must never initialise an internal fallback; detect capabilities independently.
-- Use reflection only as a fallback or compatibility bridge, especially off hot paths.
-- Prefer feature detection by class, method, field, component, or capability over hard-coded version numbers.
-- Keep Java 8-targeted code free of Java 9+ collection factories, `Stream.toList()`, records, pattern matching, and other newer language/runtime features.
-- For NMS access, prefer `utilities.reflection.Reflector` helpers where they fit the problem.
-- Avoid hard-coded versioned NMS class names unless no heuristic or API-based path is viable.
-
-## Compatibility checklist
-
-1. Identify the minimum supported Java runtime for the touched source set.
-2. Identify whether Bukkit/Paper exposes a direct API for the target behaviour.
-3. If an API may be missing or backported, add runtime feature detection.
-4. Choose a safe fallback that preserves existing behaviour where feature detection fails.
-5. Keep diagnostics actionable when every candidate path fails.
-6. Select validation versions that cover the compatibility boundary, usually a legacy version plus a modern Paper version.
-
-## Java 8 reminders
-
-- Use `collect(Collectors.toList())` instead of `Stream.toList()`.
-- Use mutable collections wrapped with `Collections.unmodifiable*` where immutable Java 9 factories would otherwise be tempting.
-- Avoid records, sealed classes, switch expressions, pattern matching, and `var` in Java source.
-- Build compilation requires JDK 25; server JVM requirements remain separate. Main build config targets Java 8 via `options.release.set(8)` and Kotlin `jvmTarget = 1.8`.
-
-## Fake-player and NMS reminders
-
-- The primary fake-player path is modern-NMS-oriented and relies on reflection remapping.
-- Legacy 1.12 and 1.9 use dedicated native fake-player adapters; run their Kotest cases on Java 17 with patched server jars.
-- Fake players are simulated login/network entities, not real network clients.
-- PacketEvents may need fake users or explicit client-version seeding in synthetic scenarios.
-
-## References
-
-- Remaining insertion, movement, identity, provenance and blocking API gaps: `references/public-api-audit.md`.
-
-- Broader test-harness and historical notes: `../integration-test-verification/references/relocated-agents-notes.md`.
+- For client detection behind proxies or protocol translators, check the [client protocol evaluation](references/client-protocol-evaluation.md). Unknown protocol and missing PacketEvents users require distinct handling. For provider selection and cleanup, follow [plugin lifecycle](../plugin-lifecycle/SKILL.md).
+- For Folia ownership or startup checks, use [plugin lifecycle](../plugin-lifecycle/SKILL.md). For version-dependent configuration defaults, use [module configuration](../module-config-change/SKILL.md).
+- For fake players, read [native fixtures](../integration-test-verification/references/native-fixtures.md). For live verification, use [integration testing](../integration-test-verification/SKILL.md) to cover the public path and a representative fallback. Check native effects before claiming that a synthetic event demonstrates gameplay.
+- For dependency compatibility, use [dependency review](../dependabot-pr-review/SKILL.md). For advertised platform coverage, use [release readiness](../release-readiness-review/SKILL.md).

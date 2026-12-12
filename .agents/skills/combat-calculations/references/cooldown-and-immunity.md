@@ -1,0 +1,22 @@
+# Attack cooldown and damage immunity
+
+## Sampling native attack strength
+
+- With a Paper preattack event, sample public attack strength with the native half-tick offset before recharge resets. Require the matching attacker, target, native caller and Bukkit dispatch depth on primary damage. Nested foreign damage, even between the same attacker and victim, masks the active snapshot. A nested native attack restores the outer snapshot afterwards. Cancelled and suppressed attempts must leave no sample for a later attack. Avoid capturing while the damage listener is inactive. Keep recharge and attack attributes stable in later MONITOR listeners.
+- The legacy tracker observes `ENTITY_ATTACK` at MONITOR when native recharge decreased, including cancelled hits. Refresh the sample when a second primary attack enters recalculation within the same tick. Constructed damage that leaves recharge unchanged must leave the sample intact. Reads in the event and recognised secondary sweeps use the existing sample.
+- The legacy fallback cannot see attacks suppressed before Bukkit emits damage and cannot reliably attribute native attacks nested inside another damage event. Where primary and secondary attacks share a cause, including Bukkit 1.9, the original per-tick fallback remains. Keep strict assertions for partial recharge and same-tick sampling so legacy discrepancies stay visible.
+- Resolve `disable-attack-cooldown.held-item-attack-speeds` from the main hand, falling back to `generic-attack-speed`. At MONITOR use the incoming item for accepted hotbar changes and hand swaps, or the actual hand on cancellation. Reconcile after inventory changes such as trident consumption and item breakage on the next owning tick. Restore displaced base attack speed only while the live value matches OCM's last write. For held-item and ownership transitions, read [item mechanics](../../item-mechanics/SKILL.md).
+
+## Applying hit delay and overdamage
+
+- Reconcile player hit delay immediately on modeset and API changes. Apply mob immunity when Paper starts tracking the entity in its destination world. Restore only delays still owned by OCM.
+- With `INVULNERABILITY_REDUCTION`, Bukkit BASE already contains the full incoming damage. OCM's custom event keeps its delta-BASE contract. Remove only the captured native immunity reduction and preserve foreign downstream modifier adjustments. On a recalculation failure, restore the original event and keep the native accepted baseline through MONITOR and scheduled history clearing. Events without the modifier use legacy history reconstruction.
+- Sources tagged `bypasses_cooldown` never restore a native immunity delta, independently of how the source is classified for offensive damage. Under 1.8 immunity a stronger hit can still apply its excess, even when the previous damage came from fire. Blanket projectile removal after fire damage would suppress valid hits.
+- When the last OCM damage module is disabled, leave ongoing native immunity intact. Check a weaker hit and a stronger hit against the outstanding baseline.
+
+## Useful checks
+
+- In `WeaponDamageBaselineIntegrationTest`, issue one native attack per attempt, even if the server suppresses it. Use native connection ticking on legacy fake players so recharge advances in phase with the server and public entity age. Compare partial recharge with a disabled native control, including after a cancelled first attack.
+- Compare equal-hit immunity, full and partial absorption, and increasing Sweeping Edge followed by a weaker hit. Record incoming damage, restored history, immunity ticks, applied damage and actual health. The native control may suppress the weaker hit before Bukkit dispatches it. OCM can receive and cancel the hit instead. Provision native `MAX_ABSORPTION` where present and detect the optional immunity modifier in snapshots. On legacy servers where sweeps share the primary cause, identify the secondary victim.
+- Reuse the test-only absorption setter in `ModuleInteractionEdgeCasesIntegrationTest` when public accessors are absent. Newly joined 1.12 fake players expose login immunity via `getNoDamageTicks`, but `setNoDamageTicks` cannot clear that countdown. Observe native expiry before constructing hits.
+- `PreAttackProbeIntegrationTest` is an opt-in experiment using exactly one native `Player.attack` call per attempt. It demonstrates why attribute restoration confined to damage events misses cancelled or suppressed attacks.

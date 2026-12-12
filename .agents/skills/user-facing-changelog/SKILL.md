@@ -16,8 +16,8 @@ Use this skill to turn generated or developer-oriented changelog material into c
 
 ## When not to use
 
-- Do not use for release readiness checks, upload assets, licence review, supported-version checks, or publishing workflow validation; use `release-readiness-review` for those tasks.
-- Do not use for broad PR descriptions unless the requested output is specifically a release-note or changelog section; use `pr-draft-summary` for reviewer-facing prose.
+- Do not use for release readiness checks, upload assets, licence review, supported-version checks, or publishing workflow validation; use [release-readiness-review](../release-readiness-review/SKILL.md) for those tasks.
+- Do not use for broad PR descriptions unless the requested output is specifically a release-note or changelog section; use [pr-draft-summary](../pr-draft-summary/SKILL.md) for reviewer-facing prose.
 
 ## Context gathering
 
