@@ -6,6 +6,7 @@
 
 package kernitus.plugin.OldCombatMechanics
 
+import com.destroystokyo.paper.event.entity.EntityAddToWorldEvent
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.common.ExperimentalKotest
 import io.kotest.core.spec.style.FunSpec
@@ -21,13 +22,18 @@ import kernitus.plugin.OldCombatMechanics.module.OCMModule
 import kernitus.plugin.OldCombatMechanics.utilities.Config
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.getPlayerData
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.setPlayerData
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeout
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.entity.Cow
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
+import org.bukkit.event.EventPriority
 import org.bukkit.event.HandlerList
 import org.bukkit.event.Listener
+import org.bukkit.event.entity.EntityTeleportEvent
 import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.event.player.PlayerSwapHandItemsEvent
 import org.bukkit.inventory.ItemStack
@@ -481,6 +487,107 @@ class PlayerModuleOverrideApiIntegrationTest :
                 } finally {
                     api.forceDisableModuleForPlayer(player, moduleName)
                     player.maximumNoDamageTicks = originalDelay
+                }
+            }
+        }
+
+        test("attack frequency restores owned mob delays and preserves foreign immunity") {
+            runSync {
+                val moduleName = alwaysEnabledModule.configName
+                val always = ocm.config.getStringList("always_enabled_modules")
+                val disabled = ocm.config.getStringList("disabled_modules")
+                val oldDelay = ocm.config.getInt("attack-frequency.mobDelay")
+                val world = checkNotNull(Bukkit.getWorld("world"))
+                val nether = checkNotNull(Bukkit.getWorld("world_nether"))
+                val mobs = mutableListOf<Cow>()
+
+                fun toggle(enabled: Boolean) {
+                    ocm.config.set("always_enabled_modules", if (enabled) always else always - moduleName)
+                    ocm.config.set("disabled_modules", if (enabled) disabled else disabled + moduleName)
+                    ocm.saveConfig()
+                    Config.reload()
+                }
+
+                fun spawn(delay: Int): Cow =
+                    world.spawn(Location(world, 0.0, 100.0, 0.0), Cow::class.java).also {
+                        mobs += it
+                        it.maximumNoDamageTicks = delay
+                    }
+
+                try {
+                    ocm.config.set("attack-frequency.mobDelay", 8)
+                    toggle(false)
+                    val displaced = spawn(33)
+                    val laterForeign = spawn(33)
+                    toggle(true)
+                    displaced.maximumNoDamageTicks shouldBe 8
+                    laterForeign.maximumNoDamageTicks shouldBe 8
+
+                    laterForeign.maximumNoDamageTicks = 37
+                    val cancelled =
+                        EntityTeleportEvent(laterForeign, laterForeign.location, Location(nether, 0.0, 100.0, 0.0))
+                    cancelled.isCancelled = true
+                    Bukkit.getPluginManager().callEvent(cancelled)
+                    laterForeign.maximumNoDamageTicks shouldBe 37
+
+                    toggle(false)
+                    displaced.maximumNoDamageTicks shouldBe 33
+                    laterForeign.maximumNoDamageTicks shouldBe 37
+                    val neverOwned = spawn(41)
+                    toggle(false)
+                    neverOwned.maximumNoDamageTicks shouldBe 41
+                } finally {
+                    mobs.forEach { it.remove() }
+                    ocm.config.set("attack-frequency.mobDelay", oldDelay)
+                    toggle(true)
+                }
+            }
+        }
+
+        test("attack frequency applies when a teleported mob starts tracking in the destination") {
+            val world = checkNotNull(Bukkit.getWorld("world"))
+            val nether = checkNotNull(Bukkit.getWorld("world_nether"))
+            val configured = ocm.config.getInt("attack-frequency.mobDelay")
+            val arrived = CompletableDeferred<Unit>()
+            var cow: Cow? = null
+            var addedTicket = false
+            val listener =
+                object : Listener {
+                    @EventHandler(priority = EventPriority.MONITOR)
+                    fun onArrival(event: EntityAddToWorldEvent) {
+                        if (event.entity.uniqueId == cow?.uniqueId && event.entity.world.uid == nether.uid) {
+                            // Signal after the event dispatch, independent of listener ordering.
+                            Bukkit.getScheduler().runTask(testPlugin, Runnable { arrived.complete(Unit) })
+                        }
+                    }
+                }
+
+            try {
+                runSync {
+                    addedTicket =
+                        try {
+                            nether.addPluginChunkTicket(0, 0, testPlugin)
+                        } catch (_: NoSuchMethodError) {
+                            // Legacy Paper inserts the mob during the teleport.
+                            false
+                        }
+                    val target = world.spawn(Location(world, 0.0, 100.0, 0.0), Cow::class.java)
+                    cow = target
+                    target.maximumNoDamageTicks = configured + 13
+                    Bukkit.getPluginManager().registerEvents(listener, testPlugin)
+                    target.teleport(Location(nether, 0.0, 100.0, 0.0)) shouldBe true
+                }
+                withTimeout(10_000) { arrived.await() }
+                runSync {
+                    val target = checkNotNull(cow)
+                    target.world.uid shouldBe nether.uid
+                    target.maximumNoDamageTicks shouldBe configured
+                }
+            } finally {
+                runSync {
+                    HandlerList.unregisterAll(listener)
+                    cow?.remove()
+                    if (addedTicket) nether.removePluginChunkTicket(0, 0, testPlugin)
                 }
             }
         }

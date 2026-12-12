@@ -5,14 +5,16 @@
  */
 package kernitus.plugin.OldCombatMechanics.module;
 
+import com.destroystokyo.paper.event.entity.EntityAddToWorldEvent;
+import java.util.Collections;
 import java.util.Map;
 import java.util.UUID;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.Config;
 import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import org.bukkit.Bukkit;
-import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
@@ -20,8 +22,6 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
-import org.bukkit.event.entity.CreatureSpawnEvent;
-import org.bukkit.event.entity.EntityTeleportEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -29,8 +29,10 @@ import org.bukkit.event.player.PlayerRespawnEvent;
 
 public class ModuleAttackFrequency extends OCMModule {
 
-  private static final int DEFAULT_DELAY = 20;
   private final Map<UUID, Delay> playerDelays = new ConcurrentHashMap<>();
+  // Bukkit keeps the wrapper while the mob is loaded. A record must not keep an unloaded mob alive.
+  private final Map<LivingEntity, Delay> mobDelays =
+      Collections.synchronizedMap(new WeakHashMap<>());
   private volatile int playerDelay, mobDelay;
 
   public ModuleAttackFrequency(OCMMain plugin) {
@@ -60,7 +62,7 @@ public class ModuleAttackFrequency extends OCMModule {
           if (entity instanceof Player) {
             updatePlayerDelay((Player) entity, true);
           } else {
-            entity.setMaximumNoDamageTicks(isEnabled(entity.getWorld()) ? mobDelay : DEFAULT_DELAY);
+            updateMobDelay(entity, entity.getWorld());
           }
         });
   }
@@ -129,25 +131,35 @@ public class ModuleAttackFrequency extends OCMModule {
     if (Config.debugEnabled()) debug("Set hit delay to " + delay, player);
   }
 
-  @EventHandler
-  public void onCreatureSpawn(CreatureSpawnEvent e) {
-    final LivingEntity livingEntity = e.getEntity();
-    final World world = livingEntity.getWorld();
-    if (isEnabled(world)) livingEntity.setMaximumNoDamageTicks(mobDelay);
+  @EventHandler(priority = EventPriority.MONITOR)
+  public void onEntityAdded(EntityAddToWorldEvent e) {
+    final Entity entity = e.getEntity();
+    if (!(entity instanceof LivingEntity) || entity instanceof Player) return;
+
+    // Cross-world transfers can recreate the native entity and lose its previous delay.
+    RegionTasks.onEntity(
+        plugin, entity, () -> updateMobDelay((LivingEntity) entity, entity.getWorld()));
   }
 
-  @EventHandler
-  public void onEntityTeleportEvent(EntityTeleportEvent e) {
-    // This event is only fired for non-player entities
-    final Entity entity = e.getEntity();
-    if (!(entity instanceof LivingEntity)) return;
-    final LivingEntity livingEntity = (LivingEntity) entity;
+  private void updateMobDelay(LivingEntity mob, World world) {
+    if (!isEnabled(world)) {
+      final Delay owned = mobDelays.remove(mob);
+      if (owned != null && mob.getMaximumNoDamageTicks() == owned.written) {
+        mob.setMaximumNoDamageTicks(owned.original);
+      }
+      return;
+    }
 
-    final World fromWorld = e.getFrom().getWorld();
-    final Location toLocation = e.getTo();
-    if (toLocation == null) return;
-    final World toWorld = toLocation.getWorld();
-    if (fromWorld.getUID() != toWorld.getUID())
-      livingEntity.setMaximumNoDamageTicks(isEnabled(toWorld) ? mobDelay : DEFAULT_DELAY);
+    final int live = mob.getMaximumNoDamageTicks();
+    final int delay = mobDelay;
+    final Delay previous = mobDelays.get(mob);
+    if (live == delay) {
+      if (previous != null && previous.written != live) mobDelays.remove(mob);
+      return;
+    }
+
+    final int original = previous != null && previous.written == live ? previous.original : live;
+    mob.setMaximumNoDamageTicks(delay);
+    mobDelays.put(mob, new Delay(original, delay));
   }
 }
