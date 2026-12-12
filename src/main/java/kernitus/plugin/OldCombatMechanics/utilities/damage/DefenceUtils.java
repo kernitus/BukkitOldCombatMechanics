@@ -25,6 +25,7 @@ import kernitus.plugin.OldCombatMechanics.utilities.reflection.VersionCompatUtil
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.attribute.AttributeModifier;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.LivingEntity;
@@ -213,18 +214,19 @@ public class DefenceUtils {
   }
 
   private static double getArmourPoints(LivingEntity damagedEntity) {
-    final double attributeArmourPoints =
-        damagedEntity.getAttribute(XAttribute.ARMOR.get()).getValue();
-    if (attributeArmourPoints > 0) {
-      return attributeArmourPoints;
+    final Attribute armour = XAttribute.ARMOR.get();
+    final AttributeInstance attribute = armour == null ? null : damagedEntity.getAttribute(armour);
+    if (attribute != null) {
+      final double points = attribute.getValue();
+      // An active modifier can legitimately reduce all armour protection to zero.
+      if (points > 0.0 || attribute.getBaseValue() != 0.0 || !attribute.getModifiers().isEmpty()) {
+        return Math.max(0.0, points);
+      }
     }
 
     final EntityEquipment equipment = damagedEntity.getEquipment();
-    if (equipment == null) {
-      return attributeArmourPoints;
-    }
-
-    return getArmourPoints(equipment.getArmorContents());
+    // Keep the equipment fallback while the native attribute is still unpopulated (#861).
+    return equipment == null ? 0.0 : getArmourPoints(equipment.getArmorContents());
   }
 
   private static double getArmourPoints(ItemStack[] armourContents) {

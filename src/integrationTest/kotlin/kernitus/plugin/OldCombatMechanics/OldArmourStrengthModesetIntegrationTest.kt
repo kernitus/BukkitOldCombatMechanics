@@ -6,11 +6,13 @@
 
 package kernitus.plugin.OldCombatMechanics
 
+import com.cryptomorin.xseries.XAttribute
 import com.cryptomorin.xseries.XPotion
 import com.google.common.base.Function
 import io.kotest.common.ExperimentalKotest
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.doubles.plusOrMinus
+import io.kotest.matchers.doubles.shouldBeGreaterThan
 import io.kotest.matchers.doubles.shouldBeLessThanOrEqual
 import io.kotest.matchers.shouldBe
 import kernitus.plugin.OldCombatMechanics.module.ModuleOldArmourStrength
@@ -20,6 +22,7 @@ import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.setPla
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.attribute.AttributeModifier
 import org.bukkit.entity.Player
 import org.bukkit.event.entity.EntityDamageEvent
 import org.bukkit.inventory.ItemStack
@@ -281,6 +284,39 @@ class OldArmourStrengthModesetIntegrationTest :
                     event.getDamage(EntityDamageEvent.DamageModifier.ARMOR) shouldBe (-6.4 plusOrMinus 0.0001)
                     event.getDamage(EntityDamageEvent.DamageModifier.MAGIC) shouldBe (0.0 plusOrMinus 0.0001)
                     event.finalDamage shouldBe (13.6 plusOrMinus 0.0001)
+                }
+            }
+        }
+
+        test("old-armour-strength honours a foreign modifier that removes all armour protection") {
+            withIssue861Config {
+                runSync {
+                    setModeset("old")
+                    val attribute = checkNotNull(player.getAttribute(checkNotNull(XAttribute.ARMOR.get())))
+                    // Some servers apply the chestplate on the next entity tick.
+                    val addedArmour =
+                        createAttributeModifier("ocm-test-armour", 1.0, AttributeModifier.Operation.ADD_NUMBER)
+                    val modifier =
+                        createAttributeModifier(
+                            "ocm-test-zero-armour",
+                            -1.0,
+                            AttributeModifier.Operation.MULTIPLY_SCALAR_1,
+                        )
+                    try {
+                        attribute.addModifier(addedArmour)
+                        attribute.value.shouldBeGreaterThan(0.0)
+                        attribute.addModifier(modifier)
+                        attribute.value shouldBe (0.0 plusOrMinus 0.0001)
+
+                        val event = createExplosionDamageEvent()
+                        module.onEntityDamage(event)
+
+                        event.getDamage(EntityDamageEvent.DamageModifier.ARMOR) shouldBe (0.0 plusOrMinus 0.0001)
+                        event.finalDamage shouldBe (20.0 plusOrMinus 0.0001)
+                    } finally {
+                        attribute.removeModifier(modifier)
+                        attribute.removeModifier(addedArmour)
+                    }
                 }
             }
         }
