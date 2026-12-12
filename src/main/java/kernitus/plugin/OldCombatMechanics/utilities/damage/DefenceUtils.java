@@ -11,9 +11,14 @@ import static kernitus.plugin.OldCombatMechanics.utilities.Messenger.debug;
 import com.cryptomorin.xseries.XAttribute;
 import com.cryptomorin.xseries.XEnchantment;
 import com.cryptomorin.xseries.XPotion;
+import io.papermc.paper.datacomponent.DataComponentTypes;
+import io.papermc.paper.datacomponent.item.ItemAttributeModifiers;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -74,6 +79,12 @@ public class DefenceUtils {
               (material, slot) ->
                   material.getDefaultAttributeModifiers(slot).get(XAttribute.ARMOR.get()),
               (material, slot) -> null);
+  private static final SpigotFunctionChooser<
+          ItemStack, EquipmentSlot, Collection<AttributeModifier>>
+      itemArmourModifiers =
+          SpigotFunctionChooser.apiCompatCall(
+              (item, slot) -> PaperArmourModifiers.get(item, slot),
+              DefenceUtils::getBukkitArmourModifiers);
 
   // Stalagmite ignores armour but other blocks under CONTACT do not, explicitly
   // checked below
@@ -248,7 +259,7 @@ public class DefenceUtils {
       final ItemStack itemStack = armourContents[i];
       if (itemStack == null || itemStack.getType() == Material.AIR) continue;
       final Collection<AttributeModifier> modifiers =
-          getBukkitArmourModifiers(itemStack, ARMOUR_SLOTS[i]);
+          itemArmourModifiers.apply(itemStack, ARMOUR_SLOTS[i]);
       if (modifiers == null) {
         addedPoints += getLegacyArmourPoints(itemStack.getType());
         continue;
@@ -269,6 +280,23 @@ public class DefenceUtils {
       }
     }
     return Math.max(0, addedPoints * baseMultiplier * totalMultiplier);
+  }
+
+  private static final class PaperArmourModifiers {
+    static Collection<AttributeModifier> get(ItemStack item, EquipmentSlot slot) {
+      // The effective component includes material defaults and distinguishes explicit removal.
+      final ItemAttributeModifiers component = item.getData(DataComponentTypes.ATTRIBUTE_MODIFIERS);
+      if (component == null) return Collections.emptyList();
+
+      final Attribute armourAttribute = XAttribute.ARMOR.get();
+      final List<AttributeModifier> result = new ArrayList<>();
+      for (ItemAttributeModifiers.Entry entry : component.modifiers()) {
+        if (entry.attribute().equals(armourAttribute) && entry.getGroup().test(slot)) {
+          result.add(entry.modifier());
+        }
+      }
+      return result;
+    }
   }
 
   private static Collection<AttributeModifier> getBukkitArmourModifiers(

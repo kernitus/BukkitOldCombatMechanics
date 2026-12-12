@@ -16,6 +16,8 @@ import io.kotest.matchers.doubles.plusOrMinus
 import io.kotest.matchers.doubles.shouldBeGreaterThan
 import io.kotest.matchers.doubles.shouldBeLessThanOrEqual
 import io.kotest.matchers.shouldBe
+import io.papermc.paper.datacomponent.DataComponentTypes.ATTRIBUTE_MODIFIERS
+import io.papermc.paper.datacomponent.item.ItemAttributeModifiers
 import kernitus.plugin.OldCombatMechanics.module.ModuleOldArmourStrength
 import kernitus.plugin.OldCombatMechanics.utilities.Config
 import kernitus.plugin.OldCombatMechanics.utilities.damage.DefenceUtils
@@ -29,6 +31,7 @@ import org.bukkit.attribute.AttributeModifier
 import org.bukkit.entity.Player
 import org.bukkit.event.entity.EntityDamageEvent
 import org.bukkit.inventory.EquipmentSlot
+import org.bukkit.inventory.EquipmentSlotGroup
 import org.bukkit.inventory.ItemStack
 import org.bukkit.inventory.meta.ItemMeta
 import org.bukkit.plugin.java.JavaPlugin
@@ -378,6 +381,32 @@ class OldArmourStrengthModesetIntegrationTest :
                 }
             }
 
+        test("equipped armour fallback honours custom attribute components")
+            .config(
+                enabledOrReasonIf = {
+                    Enabled(
+                        runCatching {
+                            Class.forName(
+                                "io.papermc.paper.datacomponent.item.ItemAttributeModifiers",
+                            )
+                        }.isSuccess,
+                        "Item attribute components are absent",
+                    )
+                },
+            ) {
+                runSync {
+                    for ((armour, expectedDamage) in modernArmourFixtures()) {
+                        DefenceUtils.getDamageAfterArmour1_8(
+                            player,
+                            20.0,
+                            armour,
+                            EntityDamageEvent.DamageCause.ENTITY_ATTACK,
+                            false,
+                        ) shouldBe (expectedDamage plusOrMinus 0.0001)
+                    }
+                }
+            }
+
         for ((cause, expectedArmour) in listOf(
             EntityDamageEvent.DamageCause.FIRE to -6.4,
             EntityDamageEvent.DamageCause.FIRE_TICK to 0.0,
@@ -493,3 +522,40 @@ class OldArmourStrengthModesetIntegrationTest :
             }
         }
     })
+
+private fun modernArmourFixtures(): List<Pair<Array<ItemStack?>, Double>> {
+    val armour = checkNotNull(XAttribute.ARMOR.get())
+    val stock = ItemStack(Material.DIAMOND_CHESTPLATE)
+    val removed = stock.clone().apply { unsetData(ATTRIBUTE_MODIFIERS) }
+    val empty = stock.clone().apply { setData(ATTRIBUTE_MODIFIERS, ItemAttributeModifiers.itemAttributes().build()) }
+    val added = createAttributeModifier("armour-add", 4.0, AttributeModifier.Operation.ADD_NUMBER)
+    val baseScale = createAttributeModifier("armour-base", 0.5, AttributeModifier.Operation.ADD_SCALAR)
+    val totalScale = createAttributeModifier("armour-total", 0.5, AttributeModifier.Operation.MULTIPLY_SCALAR_1)
+    val wrongSlot = createAttributeModifier("armour-head", 12.0, AttributeModifier.Operation.ADD_NUMBER)
+    val chestplate =
+        stock.clone().apply {
+            val modifiers =
+                ItemAttributeModifiers
+                    .itemAttributes()
+                    .addModifier(armour, added, EquipmentSlotGroup.CHEST)
+                    .addModifier(armour, baseScale, EquipmentSlotGroup.CHEST)
+                    .addModifier(armour, wrongSlot, EquipmentSlotGroup.HEAD)
+                    .build()
+            setData(ATTRIBUTE_MODIFIERS, modifiers)
+        }
+    val boots =
+        ItemStack(Material.DIAMOND_BOOTS).apply {
+            val modifiers =
+                ItemAttributeModifiers
+                    .itemAttributes()
+                    .addModifier(armour, totalScale, EquipmentSlotGroup.FEET)
+                    .build()
+            setData(ATTRIBUTE_MODIFIERS, modifiers)
+        }
+    return listOf(
+        arrayOf(null, null, stock, null) to 13.6,
+        arrayOf(null, null, removed, null) to 20.0,
+        arrayOf(null, null, empty, null) to 20.0,
+        arrayOf(boots, null, chestplate, null) to 12.8,
+    )
+}
