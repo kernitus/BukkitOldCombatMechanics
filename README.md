@@ -26,7 +26,9 @@ Fine‑tune Minecraft combat, movement, and item balance without breaking your s
 1. Drop the jar into `plugins/` (Paper or a compatible fork, Minecraft 1.9+).
 2. Restart and edit `config.yml` to pick your modules and modesets.
 3. Use `/ocm reload` to apply changes.
-4. Hand players `/ocm modeset <name>` to let them choose their ruleset.
+4. Players can use `/ocm mode <name>` to choose their ruleset.
+
+To delegate `/ocm reload`, grant both `oldcombatmechanics.commands` and `oldcombatmechanics.reload`. The full `oldcombatmechanics.*` grant includes both.
 
 <p align="center">
   <a href="https://hangar.papermc.io/kernitus/OldCombatMechanics">
@@ -45,8 +47,9 @@ SpigotMC and BukkitDev are download venues; their listings do not imply support 
 <hr/>
 
 ## 🧰 Modesets
-- Per-player/per-world presets that decide which features are active; each world has an allowed list and a default modeset.
-- Let players pick ( `/ocm modeset <name>` ) to run, for example, 1.8-style PvP in an arena world while keeping vanilla rules in survival.
+- Each world has a default modeset and a list of allowed modesets. For example, you can offer 1.8-style PvP in an arena and keep vanilla rules in survival.
+- Players can check their current modeset with `/ocm mode` and change it with `/ocm mode <name>`.
+- With `mode-permissions.enabled` set to `true`, grant `oldcombatmechanics.modeset.<name>` for one modeset or `oldcombatmechanics.modeset.*` for all modesets. An explicit denial for a named modeset takes precedence. If no modeset is permitted on join or world change, only globally enabled modules and explicit plugin overrides apply to the player.
 
 ## 🏟 Built for minigames and PvP networks
 - Run old-style combat in competitive arenas while keeping modern mechanics in lobbies, survival, or event worlds.
@@ -80,7 +83,7 @@ Features are grouped in `module`s as listed below, and can be individually confi
 
 #### 🛡 Swords & Shields
 *Control block and sweep behaviour.*
-- **Sword blocking:** restore old right-click block; on Paper 1.21.2+ we also add the native sword blocking animation via the consumable component
+- **Sword blocking:** right-click to block using the defender’s modeset. Paper 1.21.2+ can show the native blocking animation. When `sword-blocking.use-permission` is enabled, the defender needs `oldcombatmechanics.swordblock`.
 - **Shield damage reduction:** scale shield protection
 - **Sword sweep:** enable or disable sweeps
 - **Sword sweep particles:** hide or show sweep visuals
@@ -94,14 +97,14 @@ Features are grouped in `module`s as listed below, and can be individually confi
 
 #### 🧙 Gapples & Potions
 *Change consumable power.*
-- **Golden apple crafting and effects:** notch and normal
+- **Golden apples:** customise effects and restore the enchanted golden apple recipe. Automated crafters follow the world’s default modeset and `old-golden-apples.enchanted-golden-apple-crafting` for OCM’s recipe. Enabling `old-golden-apples.no-conflict-mode` bypasses these recipe checks.
 - **Potion effects and duration:** old-style values
 - **Chorus fruit:** teleport behaviour and range
 
 #### ❌ New feature disabling
 *Toggle later-version mechanics.*
-- **Item crafting:** block selected recipes
-- **Offhand:** disable offhand use
+- **Item crafting:** block selected items in player crafting grids and automated crafters. Crafters follow the rules for their world.
+- **Offhand:** restrict which items players can hold in their offhand. On join or reload, blocked items return to the inventory. Any excess drops at the player’s feet.
 - **New attack sounds:** mute new swing sounds
 - **Enderpearl cooldown:** enable or remove cooldown
 - **Brewing stand refuel:** alter fuel use
