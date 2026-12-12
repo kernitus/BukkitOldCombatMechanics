@@ -30,7 +30,13 @@ import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.HandlerList
 import org.bukkit.event.Listener
+import org.bukkit.event.inventory.ClickType
+import org.bukkit.event.inventory.InventoryAction
+import org.bukkit.event.inventory.InventoryClickEvent
+import org.bukkit.event.inventory.InventoryDragEvent
+import org.bukkit.event.inventory.InventoryType
 import org.bukkit.event.player.PlayerChangedWorldEvent
+import org.bukkit.event.player.PlayerDropItemEvent
 import org.bukkit.event.player.PlayerItemHeldEvent
 import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerQuitEvent
@@ -110,6 +116,21 @@ class AttackCooldownHeldItemIntegrationTest :
 
         fun cleanup(spawnedPlayer: SpawnedPlayer) {
             runSync { spawnedPlayer.fake.removePlayer() }
+        }
+
+        fun completeInventoryTransaction(transaction: () -> Unit) {
+            val scheduler = Bukkit.getScheduler()
+            val before = scheduler.pendingTasks.map { it.taskId }.toSet()
+            transaction()
+            scheduler.pendingTasks
+                .filter { it.owner == ocm && it.isSync && it.taskId !in before }
+                .forEach { task ->
+                    try {
+                        (task as Runnable).run()
+                    } finally {
+                        task.cancel()
+                    }
+                }
         }
 
         suspend fun waitForPossibleDeferredWork() {
@@ -331,6 +352,68 @@ class AttackCooldownHeldItemIntegrationTest :
                         currentAttackSpeed(player) shouldBe 7.0
                         Bukkit.getPluginManager().callEvent(PlayerQuitEvent(player, ""))
                         currentAttackSpeed(player) shouldBe 7.0
+                    }
+                } finally {
+                    cleanup(spawned)
+                }
+            }
+        }
+
+        test("inventory transfers, drags and drops update the selected item attack speed") {
+            withAttackCooldownConfig(
+                genericAttackSpeed = 12.0,
+                heldItemAttackSpeeds = mapOf("IRON_SWORD" to 19.0),
+            ) {
+                val spawned = spawnFake(checkNotNull(Bukkit.getWorld("world")))
+                try {
+                    runSync {
+                        val player = spawned.player
+                        val inventory = player.inventory
+                        inventory.setItemInMainHand(ItemStack(Material.IRON_SWORD))
+                        fireJoin(player)
+                        currentAttackSpeed(player) shouldBe 19.0
+                        val chest = Bukkit.createInventory(null, 9)
+                        val view = checkNotNull(player.openInventory(chest))
+                        val held = inventory.heldItemSlot
+                        val slot = chest.size + 27 + held
+                        completeInventoryTransaction {
+                            val shift =
+                                InventoryClickEvent(
+                                    view,
+                                    InventoryType.SlotType.QUICKBAR,
+                                    slot,
+                                    ClickType.SHIFT_LEFT,
+                                    InventoryAction.MOVE_TO_OTHER_INVENTORY,
+                                )
+                            Bukkit.getPluginManager().callEvent(shift)
+                            shift.isCancelled shouldBe false
+                            chest.setItem(0, inventory.itemInMainHand)
+                            inventory.setItem(held, null)
+                        }
+                        currentAttackSpeed(player) shouldBe 12.0
+
+                        completeInventoryTransaction {
+                            val sword = checkNotNull(chest.getItem(0))
+                            val drag = InventoryDragEvent(view, null, sword, false, mapOf(slot to sword))
+                            Bukkit.getPluginManager().callEvent(drag)
+                            drag.isCancelled shouldBe false
+                            inventory.setItem(held, sword)
+                            chest.setItem(0, null)
+                        }
+                        currentAttackSpeed(player) shouldBe 19.0
+
+                        val drop = player.world.dropItem(player.location, inventory.itemInMainHand)
+                        try {
+                            completeInventoryTransaction {
+                                inventory.setItem(held, null)
+                                val event = PlayerDropItemEvent(player, drop)
+                                Bukkit.getPluginManager().callEvent(event)
+                                event.isCancelled shouldBe false
+                            }
+                            currentAttackSpeed(player) shouldBe 12.0
+                        } finally {
+                            drop.remove()
+                        }
                     }
                 } finally {
                     cleanup(spawned)

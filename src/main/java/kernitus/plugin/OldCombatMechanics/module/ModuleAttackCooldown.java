@@ -22,6 +22,7 @@ import org.bukkit.attribute.AttributeModifier;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
+import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerItemHeldEvent;
@@ -35,10 +36,17 @@ import org.bukkit.inventory.ItemStack;
 public class ModuleAttackCooldown extends OCMModule {
 
   private final Map<UUID, OwnedAttackSpeed> ownedAttackSpeeds = new ConcurrentHashMap<>();
+  private final HeldInventoryUpdates inventoryUpdates;
   private volatile AttackSpeeds attackSpeeds = new AttackSpeeds(40.0, Collections.emptyMap());
 
   public ModuleAttackCooldown(OCMMain plugin) {
     super(plugin, "disable-attack-cooldown");
+    inventoryUpdates =
+        new HeldInventoryUpdates(
+            plugin,
+            player -> !attackSpeeds.heldItemAttackSpeeds.isEmpty() && isEnabled(player),
+            item -> {},
+            player -> adjustAttackSpeed(player, player.getInventory().getItemInMainHand(), true));
     // Keep cleanup registered while reload changes reach players.
     Bukkit.getPluginManager()
         .registerEvent(
@@ -60,6 +68,12 @@ public class ModuleAttackCooldown extends OCMModule {
         new AttackSpeeds(module().getDouble("generic-attack-speed", 40.0), heldItemAttackSpeeds);
 
     RegionTasks.forEachPlayer(plugin, this::adjustAttackSpeed);
+  }
+
+  @Override
+  public void onListenerStateChanged(boolean enabled) {
+    if (enabled) Bukkit.getPluginManager().registerEvents(inventoryUpdates, plugin);
+    else HandlerList.unregisterAll(inventoryUpdates);
   }
 
   @EventHandler(priority = EventPriority.HIGH)
