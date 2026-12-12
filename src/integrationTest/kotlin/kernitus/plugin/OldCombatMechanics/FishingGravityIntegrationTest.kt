@@ -12,7 +12,9 @@ import io.kotest.matchers.shouldBe
 import kernitus.plugin.OldCombatMechanics.api.PlayerModuleOverride
 import kernitus.plugin.OldCombatMechanics.module.ModuleFishingRodVelocity
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerModuleOverrides
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
@@ -313,14 +315,13 @@ class FishingGravityIntegrationTest :
             val block = Bukkit.getWorld("world")!!.getBlockAt(0, 181, 1)
             val saved = block.state
             var largestChange = 0.0
-            var checked = 0
+            val waterSample = CompletableDeferred<Unit>()
             try {
                 block.setType(Material.WATER, false)
                 ocm.config.set("fishing-rod-velocity.gravity", 0.1)
                 module.reload()
                 fake.spawn(Location(Bukkit.getWorld("world"), 8.0, 180.0, 8.0))
                 val player = fake.requireBukkitPlayer()
-                delay(100)
                 useProjectileItem(player, Material.FISHING_ROD)
                 hook =
                     nativeTestProjectiles(player)
@@ -366,19 +367,18 @@ class FishingGravityIntegrationTest :
                             val change = observedHook.velocity.subtract(velocityBefore).length()
                             largestChange = maxOf(largestChange, change)
                             changedAge = changedAge || observedHook.ticksLived != age || clock.getInt(null) != tick
-                            checked++
                             samples.add(
                                 "tick=$tick age=$age previousAge=$previousAge phase=scheduled-runnable " +
                                     "before=$velocityBefore after=${observedHook.velocity} change=$change",
                             )
+                            waterSample.complete(Unit)
                         }
                     }
                 runnableField.set(scheduled, wrapper)
                 restoreTask = { if (runnableField.get(scheduled) === wrapper) runnableField.set(scheduled, original) }
-                delay(200)
+                withTimeout(5_000) { waterSample.await() }
                 File(testPlugin.dataFolder, "fishing-water-phase-diagnostics.txt")
                     .writeText(samples.joinToString("\n", postfix = "\n"))
-                (checked > 0) shouldBe true
                 changedAge shouldBe false
                 largestChange shouldBeLessThan 1e-8
             } finally {

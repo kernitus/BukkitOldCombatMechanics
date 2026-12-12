@@ -14,7 +14,9 @@ import kernitus.plugin.OldCombatMechanics.api.PlayerModuleOverride
 import kernitus.plugin.OldCombatMechanics.module.ModuleOldPotionThrowing
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerModuleOverrides
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
@@ -28,6 +30,7 @@ import org.bukkit.inventory.meta.PotionMeta
 import org.bukkit.plugin.java.JavaPlugin
 import org.bukkit.potion.PotionEffect
 import org.bukkit.potion.PotionEffectType
+import org.bukkit.scheduler.BukkitTask
 import org.bukkit.util.Vector
 import java.util.Random
 import kotlin.math.abs
@@ -76,6 +79,34 @@ class OldPotionThrowingIntegrationTest :
         fun tracked(): Int {
             val field = module.javaClass.getDeclaredField("activePotions").apply { isAccessible = true }
             return (field.get(module) as Map<*, *>).size
+        }
+
+        suspend fun awaitScheduledRun(task: BukkitTask) {
+            // Observe the task itself because equal-tick scheduler ordering differs between servers.
+            val runnableField =
+                generateSequence<Class<*>>(task.javaClass) { it.superclass }
+                    .flatMap { it.declaredFields.asSequence() }
+                    .single { it.type == Runnable::class.java }
+                    .apply { isAccessible = true }
+            val original = runnableField.get(task) as Runnable
+            val finished = CompletableDeferred<Unit>()
+            runnableField.set(
+                task,
+                Runnable {
+                    try {
+                        original.run()
+                        finished.complete(Unit)
+                    } catch (failure: Throwable) {
+                        finished.completeExceptionally(failure)
+                        throw failure
+                    }
+                },
+            )
+            try {
+                withTimeout(5_000) { finished.await() }
+            } finally {
+                runnableField.set(task, original)
+            }
         }
 
         fun assertVector(
@@ -455,14 +486,11 @@ class OldPotionThrowingIntegrationTest :
                 )
                 try {
                     useProjectileItem(player, Material.SPLASH_POTION)
-                    delay(150)
+                    val task = insertion.javaClass.getDeclaredField("task").apply { isAccessible = true }
+                    (task.get(insertion) as BukkitTask?)?.let { awaitScheduledRun(it) }
                     val pending = insertion.javaClass.getDeclaredField("pendingOffsets").apply { isAccessible = true }
                     (pending.get(insertion) as Map<*, *>).isEmpty() shouldBe true
-                    insertion.javaClass
-                        .getDeclaredField("task")
-                        .apply { isAccessible = true }
-                        .get(insertion) shouldBe
-                        null
+                    task.get(insertion) shouldBe null
                 } finally {
                     HandlerList.unregisterAll(cancelAfterOffset)
                 }
@@ -485,6 +513,7 @@ class OldPotionThrowingIntegrationTest :
                     )
                 },
             ) {
+                val taskField = module.javaClass.getDeclaredField("gravityTask").apply { isAccessible = true }
                 for (action in if (noGravityOnly) listOf("no-gravity") else listOf("reload", "modeset", "remove")) {
                     setMode(player, "old")
                     configure("gravity" to 0.1)
@@ -500,9 +529,8 @@ class OldPotionThrowingIntegrationTest :
                         "remove" -> potion.remove()
                         else -> potion.setGravity(false)
                     }
-                    delay(150)
+                    (taskField.get(module) as BukkitTask?)?.let { awaitScheduledRun(it) }
                     tracked() shouldBe 0
-                    val taskField = module.javaClass.getDeclaredField("gravityTask").apply { isAccessible = true }
                     taskField.get(module) shouldBe null
                     potion.remove()
                 }
