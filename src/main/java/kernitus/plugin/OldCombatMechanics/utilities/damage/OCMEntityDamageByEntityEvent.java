@@ -198,7 +198,7 @@ public class OCMEntityDamageByEntityEvent extends Event implements Cancellable {
     debug(livingDamager, "Raw attack damage: " + rawDamage);
     debug(livingDamager, "Without overdamage: " + this.rawDamage);
 
-    mobEnchantmentsDamage = MobDamage.getEntityEnchantmentsDamage(damagee.getType(), weapon);
+    mobEnchantmentsDamage = MobDamage.getEntityEnchantmentsDamage(damagee, weaponEnchantments);
     sharpnessLevel = weaponEnchantments.getOrDefault(XEnchantment.SHARPNESS.getEnchant(), 0);
     sharpnessDamage = DamageUtils.getNewSharpnessDamage(sharpnessLevel);
 

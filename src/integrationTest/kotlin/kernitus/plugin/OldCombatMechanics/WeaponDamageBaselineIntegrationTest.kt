@@ -38,6 +38,8 @@ import org.bukkit.entity.Cow
 import org.bukkit.entity.Item
 import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Player
+import org.bukkit.entity.Spider
+import org.bukkit.entity.Zombie
 import org.bukkit.event.Cancellable
 import org.bukkit.event.Event
 import org.bukkit.event.EventHandler
@@ -655,6 +657,10 @@ class WeaponDamageBaselineIntegrationTest :
         }
 
         for ((enchantment, victimType, nativeBonus) in listOf(
+            Triple(XEnchantment.SMITE, Zombie::class.java, 2.5),
+            Triple(XEnchantment.SMITE, Cow::class.java, 0.0),
+            Triple(XEnchantment.BANE_OF_ARTHROPODS, Spider::class.java, 2.5),
+            Triple(XEnchantment.BANE_OF_ARTHROPODS, Cow::class.java, 0.0),
             Triple(XEnchantment.SHARPNESS, Cow::class.java, 1.0),
         )) {
             test("$enchantment damage against ${victimType.simpleName} uses the attack strength once") {

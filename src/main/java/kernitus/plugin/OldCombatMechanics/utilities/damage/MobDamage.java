@@ -6,60 +6,65 @@
 package kernitus.plugin.OldCombatMechanics.utilities.damage;
 
 import com.cryptomorin.xseries.XEnchantment;
-import com.google.common.collect.ImmutableMap;
 import java.util.Map;
+import kernitus.plugin.OldCombatMechanics.utilities.reflection.SpigotFunctionChooser;
+import org.bukkit.Tag;
 import org.bukkit.enchantments.Enchantment;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.inventory.ItemStack;
 
 public class MobDamage {
 
-  private static final Map<EntityType, Enchantment> enchants;
   private static final Enchantment SMITE = XEnchantment.SMITE.getEnchant();
   private static final Enchantment BANE_OF_ARTHROPODS =
       XEnchantment.BANE_OF_ARTHROPODS.getEnchant();
+  private static final SpigotFunctionChooser<EntityType, Entity, Boolean> SMITE_TARGET =
+      SpigotFunctionChooser.apiCompatCall(
+          (entity, unused) -> ModernTags.smite(entity),
+          (entity, unused) -> legacyEnchantment(entity) == SMITE);
+  private static final SpigotFunctionChooser<EntityType, Object, Boolean> BANE_TARGET =
+      SpigotFunctionChooser.apiCompatCall(
+          (entity, unused) -> ModernTags.bane(entity),
+          (entity, unused) -> legacyEnchantment(entity) == BANE_OF_ARTHROPODS);
 
-  static {
-    Map<String, Enchantment> allMobs =
-        ImmutableMap.<String, Enchantment>builder()
-            // Undead (https://minecraft.gamepedia.com/Undead)
-            .put("SKELETON", SMITE)
-            .put("ZOMBIE", SMITE)
-            .put("WITHER", SMITE)
-            .put("WITHER_SKELETON", SMITE)
-            .put("ZOMBIFIED_PIGLIN", SMITE)
-            .put("SKELETON_HORSE", SMITE)
-            .put("STRAY", SMITE)
-            .put("HUSK", SMITE)
-            .put("PHANTOM", SMITE)
-            .put("DROWNED", SMITE)
-            .put("ZOGLIN", SMITE)
-            .put("ZOMBIE_HORSE", SMITE)
-            .put("ZOMBIE_VILLAGER", SMITE)
+  private static final class ModernTags {
+    // Tag.isTagged uses Keyed, which the JVM would try to verify before the chooser runs.
+    private static boolean smite(EntityType entity) {
+      return Tag.ENTITY_TYPES_SENSITIVE_TO_SMITE.isTagged(entity);
+    }
 
-            // Arthropods (https://minecraft.gamepedia.com/Arthropod)
-            .put("SPIDER", BANE_OF_ARTHROPODS)
-            .put("CAVE_SPIDER", BANE_OF_ARTHROPODS)
-            .put("BEE", BANE_OF_ARTHROPODS)
-            .put("SILVERFISH", BANE_OF_ARTHROPODS)
-            .put("ENDERMITE", BANE_OF_ARTHROPODS)
-            .build();
+    private static boolean bane(EntityType entity) {
+      return Tag.ENTITY_TYPES_SENSITIVE_TO_BANE_OF_ARTHROPODS.isTagged(entity);
+    }
+  }
 
-    ImmutableMap.Builder<EntityType, Enchantment> enchantsBuilder = ImmutableMap.builder();
-
-    // Add these individually because some may not exist in the Minecraft version we're running
-    allMobs
-        .keySet()
-        .forEach(
-            entityName -> {
-              try {
-                final EntityType entityType = EntityType.valueOf(entityName);
-                final Enchantment enchantment = allMobs.get(entityName);
-                enchantsBuilder.put(entityType, enchantment);
-              } catch (IllegalArgumentException ignored) {
-              } // Mob not supported in this MC version
-            });
-    enchants = enchantsBuilder.build();
+  private static Enchantment legacyEnchantment(EntityType entity) {
+    switch (entity.name()) {
+      case "SKELETON":
+      case "ZOMBIE":
+      case "WITHER":
+      case "WITHER_SKELETON":
+      case "PIG_ZOMBIE":
+      case "ZOMBIFIED_PIGLIN":
+      case "SKELETON_HORSE":
+      case "STRAY":
+      case "HUSK":
+      case "PHANTOM":
+      case "DROWNED":
+      case "ZOGLIN":
+      case "ZOMBIE_HORSE":
+      case "ZOMBIE_VILLAGER":
+        return SMITE;
+      case "SPIDER":
+      case "CAVE_SPIDER":
+      case "BEE":
+      case "SILVERFISH":
+      case "ENDERMITE":
+        return BANE_OF_ARTHROPODS;
+      default:
+        return null;
+    }
   }
 
   /**
@@ -70,10 +75,20 @@ public class MobDamage {
    * @return The damage due to the enchantments
    */
   public static double getEntityEnchantmentsDamage(EntityType entity, ItemStack item) {
-    final Enchantment enchantment = enchants.get(entity);
+    return getEntityEnchantmentsDamage(entity, null, item.getEnchantments());
+  }
 
-    if (enchantment == null || enchantment != SMITE || enchantment != BANE_OF_ARTHROPODS) return 0;
+  static double getEntityEnchantmentsDamage(Entity victim, Map<Enchantment, Integer> enchantments) {
+    return getEntityEnchantmentsDamage(victim.getType(), victim, enchantments);
+  }
 
-    return 2.5 * item.getEnchantmentLevel(enchantment);
+  private static double getEntityEnchantmentsDamage(
+      EntityType entity, Entity victim, Map<Enchantment, Integer> enchantments) {
+    if (entity == EntityType.UNKNOWN) return 0;
+    final int smite = enchantments.getOrDefault(SMITE, 0);
+    final int bane = enchantments.getOrDefault(BANE_OF_ARTHROPODS, 0);
+    final int smiteLevel = smite > 0 && SMITE_TARGET.apply(entity, victim) ? smite : 0;
+    final int baneLevel = bane > 0 && BANE_TARGET.apply(entity, null) ? bane : 0;
+    return 2.5 * ((double) smiteLevel + baneLevel);
   }
 }
