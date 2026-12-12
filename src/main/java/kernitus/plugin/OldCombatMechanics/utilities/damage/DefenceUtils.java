@@ -33,6 +33,7 @@ import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.inventory.EntityEquipment;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
 
 /**
  * Utilities for calculating damage reduction from armour and status effects. Defence order is
@@ -63,6 +64,16 @@ public class DefenceUtils {
   private static final Set<String> warnedUnknownArmourEnchants = ConcurrentHashMap.newKeySet();
   private static final Set<Enchantment> VANILLA_ENCHANTMENTS = initVanillaEnchantments();
   private static final Material POINTED_DRIPSTONE = Material.matchMaterial("POINTED_DRIPSTONE");
+  private static final EquipmentSlot[] ARMOUR_SLOTS = {
+    EquipmentSlot.FEET, EquipmentSlot.LEGS, EquipmentSlot.CHEST, EquipmentSlot.HEAD
+  };
+  private static volatile boolean itemMetaModifiersAvailable = true;
+  private static final SpigotFunctionChooser<Material, EquipmentSlot, Collection<AttributeModifier>>
+      materialArmourModifiers =
+          SpigotFunctionChooser.apiCompatCall(
+              (material, slot) ->
+                  material.getDefaultAttributeModifiers(slot).get(XAttribute.ARMOR.get()),
+              (material, slot) -> null);
 
   // Stalagmite ignores armour but other blocks under CONTACT do not, explicitly
   // checked below
@@ -180,7 +191,7 @@ public class DefenceUtils {
       boolean randomness) {
     double armourPoints = getArmourPoints(armourContents);
 
-    final double reductionFactor = armourPoints * REDUCTION_PER_ARMOUR_POINT;
+    final double reductionFactor = Math.min(1.0, armourPoints * REDUCTION_PER_ARMOUR_POINT);
 
     // Apply armour damage reduction
     double finalDamage =
@@ -230,31 +241,52 @@ public class DefenceUtils {
   }
 
   private static double getArmourPoints(ItemStack[] armourContents) {
-    double armourPoints = 0;
+    double addedPoints = 0;
+    double baseMultiplier = 1;
+    double totalMultiplier = 1;
     for (int i = 0; i < armourContents.length; i++) {
       final ItemStack itemStack = armourContents[i];
-      if (itemStack == null) continue;
-      final EquipmentSlot slot =
-          new EquipmentSlot[] {
-                EquipmentSlot.FEET, EquipmentSlot.LEGS, EquipmentSlot.CHEST, EquipmentSlot.HEAD
-              }
-              [i];
-      armourPoints += getArmourPoints(itemStack.getType(), slot);
+      if (itemStack == null || itemStack.getType() == Material.AIR) continue;
+      final Collection<AttributeModifier> modifiers =
+          getBukkitArmourModifiers(itemStack, ARMOUR_SLOTS[i]);
+      if (modifiers == null) {
+        addedPoints += getLegacyArmourPoints(itemStack.getType());
+        continue;
+      }
+      for (AttributeModifier modifier : modifiers) {
+        final double value = modifier.getAmount();
+        switch (modifier.getOperation()) {
+          case ADD_NUMBER:
+            addedPoints += value;
+            break;
+          case ADD_SCALAR:
+            baseMultiplier += value;
+            break;
+          case MULTIPLY_SCALAR_1:
+            totalMultiplier *= 1 + value;
+            break;
+        }
+      }
     }
-    return armourPoints;
+    return Math.max(0, addedPoints * baseMultiplier * totalMultiplier);
   }
 
-  private static double getArmourPoints(Material material, EquipmentSlot slot) {
-    try {
-      final Attribute armourAttribute = XAttribute.ARMOR.get();
-      if (armourAttribute != null) {
-        return getAttributeModifierSum(
-            material.getDefaultAttributeModifiers(slot).get(armourAttribute));
+  private static Collection<AttributeModifier> getBukkitArmourModifiers(
+      ItemStack item, EquipmentSlot slot) {
+    final Attribute armourAttribute = XAttribute.ARMOR.get();
+    if (armourAttribute == null) return null;
+    if (itemMetaModifiersAvailable && item.hasItemMeta()) {
+      final ItemMeta meta = item.getItemMeta();
+      try {
+        if (meta != null && meta.hasAttributeModifiers()) {
+          return meta.getAttributeModifiers(slot).get(armourAttribute);
+        }
+      } catch (NoSuchMethodError unavailable) {
+        itemMetaModifiersAvailable = false;
       }
-    } catch (NoSuchMethodError ignored) {
-      // Material#getDefaultAttributeModifiers is absent on legacy Bukkit APIs.
     }
-    return getLegacyArmourPoints(material);
+    // Older servers can expose custom item modifiers without material defaults.
+    return materialArmourModifiers.apply(item.getType(), slot);
   }
 
   private static double getLegacyArmourPoints(Material material) {
@@ -302,29 +334,6 @@ public class DefenceUtils {
       default:
         return 0;
     }
-  }
-
-  /**
-   * Applies all the operations for the attribute modifiers of a specific attribute. Does not take
-   * into account the base value.
-   */
-  private static double getAttributeModifierSum(Collection<AttributeModifier> modifiers) {
-    double sum = 0;
-    for (AttributeModifier modifier : modifiers) {
-      final double value = modifier.getAmount();
-      switch (modifier.getOperation()) {
-        case ADD_SCALAR:
-          sum += Math.abs(value);
-          break;
-        case ADD_NUMBER:
-          sum += value;
-          break;
-        case MULTIPLY_SCALAR_1:
-          sum *= value;
-          break;
-      }
-    }
-    return sum;
   }
 
   private static double calculateArmourEnchantmentReductionFactor(

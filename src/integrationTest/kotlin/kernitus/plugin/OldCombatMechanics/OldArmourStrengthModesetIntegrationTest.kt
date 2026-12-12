@@ -11,21 +11,26 @@ import com.cryptomorin.xseries.XPotion
 import com.google.common.base.Function
 import io.kotest.common.ExperimentalKotest
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.core.test.Enabled
 import io.kotest.matchers.doubles.plusOrMinus
 import io.kotest.matchers.doubles.shouldBeGreaterThan
 import io.kotest.matchers.doubles.shouldBeLessThanOrEqual
 import io.kotest.matchers.shouldBe
 import kernitus.plugin.OldCombatMechanics.module.ModuleOldArmourStrength
 import kernitus.plugin.OldCombatMechanics.utilities.Config
+import kernitus.plugin.OldCombatMechanics.utilities.damage.DefenceUtils
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.getPlayerData
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.setPlayerData
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.attribute.Attribute
 import org.bukkit.attribute.AttributeModifier
 import org.bukkit.entity.Player
 import org.bukkit.event.entity.EntityDamageEvent
+import org.bukkit.inventory.EquipmentSlot
 import org.bukkit.inventory.ItemStack
+import org.bukkit.inventory.meta.ItemMeta
 import org.bukkit.plugin.java.JavaPlugin
 import org.bukkit.potion.PotionEffect
 import java.util.EnumMap
@@ -320,6 +325,58 @@ class OldArmourStrengthModesetIntegrationTest :
                 }
             }
         }
+
+        test("equipped armour fallback combines stock items and Bukkit modifiers in either slot order")
+            .config(
+                enabledOrReasonIf = {
+                    Enabled(
+                        runCatching {
+                            ItemMeta::class.java.getMethod(
+                                "addAttributeModifier",
+                                Attribute::class.java,
+                                AttributeModifier::class.java,
+                            )
+                        }.isSuccess,
+                        "Item metadata attribute modifiers are absent",
+                    )
+                },
+            ) {
+                runSync {
+                    fun customArmour(
+                        material: Material,
+                        slot: EquipmentSlot,
+                    ): ItemStack =
+                        ItemStack(material).apply {
+                            val meta = checkNotNull(itemMeta)
+                            val modifier =
+                                createAttributeModifier(
+                                    "custom-armour",
+                                    2.0,
+                                    AttributeModifier.Operation.ADD_NUMBER,
+                                    slot,
+                                )
+                            meta.addAttributeModifier(checkNotNull(XAttribute.ARMOR.get()), modifier) shouldBe true
+                            itemMeta = meta
+                        }
+
+                    val stockBoots = ItemStack(Material.DIAMOND_BOOTS)
+                    val stockChestplate = ItemStack(Material.DIAMOND_CHESTPLATE)
+                    val customBoots = customArmour(Material.DIAMOND_BOOTS, EquipmentSlot.FEET)
+                    val customChestplate = customArmour(Material.DIAMOND_CHESTPLATE, EquipmentSlot.CHEST)
+                    for ((armour, expectedDamage) in listOf(
+                        arrayOf(stockBoots, null, customChestplate, null) to 16.0,
+                        arrayOf(customBoots, null, stockChestplate, null) to 12.0,
+                    )) {
+                        DefenceUtils.getDamageAfterArmour1_8(
+                            player,
+                            20.0,
+                            armour,
+                            EntityDamageEvent.DamageCause.ENTITY_ATTACK,
+                            false,
+                        ) shouldBe (expectedDamage plusOrMinus 0.0001)
+                    }
+                }
+            }
 
         for ((cause, expectedArmour) in listOf(
             EntityDamageEvent.DamageCause.FIRE to -6.4,
