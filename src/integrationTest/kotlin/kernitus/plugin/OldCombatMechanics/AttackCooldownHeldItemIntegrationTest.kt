@@ -32,6 +32,7 @@ import org.bukkit.event.Listener
 import org.bukkit.event.player.PlayerChangedWorldEvent
 import org.bukkit.event.player.PlayerItemHeldEvent
 import org.bukkit.event.player.PlayerJoinEvent
+import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.event.player.PlayerSwapHandItemsEvent
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.java.JavaPlugin
@@ -272,6 +273,64 @@ class AttackCooldownHeldItemIntegrationTest :
                         Bukkit.getPluginManager().callEvent(PlayerChangedWorldEvent(currentPlayer, otherWorld))
                     }
                     runSync { currentAttackSpeed(currentPlayer) } shouldBe (19.0 plusOrMinus 0.01)
+                } finally {
+                    cleanup(spawned)
+                }
+            }
+        }
+
+        test("disabling the module restores the base attack speed displaced before held-item changes") {
+            withAttackCooldownConfig(
+                genericAttackSpeed = 12.0,
+                heldItemAttackSpeeds = mapOf("IRON_SWORD" to 19.0),
+            ) {
+                val world = checkNotNull(Bukkit.getWorld("world"))
+                val spawned = spawnFake(world)
+
+                try {
+                    runSync {
+                        val player = spawned.player
+                        attackSpeedAttribute(player).baseValue = 7.0
+                        player.inventory.setItem(0, ItemStack(Material.STICK))
+                        player.inventory.setItem(1, ItemStack(Material.IRON_SWORD))
+                        fireJoin(player)
+                        currentAttackSpeed(player) shouldBe 12.0
+                        switchHotbar(player, from = 0, to = 1)
+                        currentAttackSpeed(player) shouldBe 19.0
+
+                        setModeset(player, world, "new")
+                        ModuleLoader.notifyPlayerStateChanged(player)
+                        currentAttackSpeed(player) shouldBe 7.0
+                    }
+                } finally {
+                    cleanup(spawned)
+                }
+            }
+        }
+
+        test("disabling, reloading and quitting preserve a later foreign base attack speed") {
+            withAttackCooldownConfig(
+                genericAttackSpeed = 12.0,
+                heldItemAttackSpeeds = emptyMap(),
+            ) {
+                val world = checkNotNull(Bukkit.getWorld("world"))
+                val spawned = spawnFake(world)
+
+                try {
+                    runSync {
+                        val player = spawned.player
+                        fireJoin(player)
+                        currentAttackSpeed(player) shouldBe 12.0
+                        attackSpeedAttribute(player).baseValue = 7.0
+
+                        setModeset(player, world, "new")
+                        ModuleLoader.notifyPlayerStateChanged(player)
+                        currentAttackSpeed(player) shouldBe 7.0
+                        Config.reload()
+                        currentAttackSpeed(player) shouldBe 7.0
+                        Bukkit.getPluginManager().callEvent(PlayerQuitEvent(player, ""))
+                        currentAttackSpeed(player) shouldBe 7.0
+                    }
                 } finally {
                     cleanup(spawned)
                 }

@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
+import kernitus.plugin.OldCombatMechanics.utilities.Config;
 import kernitus.plugin.OldCombatMechanics.utilities.ConfigUtils;
 import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import org.bukkit.Bukkit;
@@ -33,23 +34,19 @@ import org.bukkit.inventory.ItemStack;
 /** Disables the attack cooldown. */
 public class ModuleAttackCooldown extends OCMModule {
 
-  private static final double VANILLA_ATTACK_SPEED = 4.0;
-
   private final Map<UUID, OwnedAttackSpeed> ownedAttackSpeeds = new ConcurrentHashMap<>();
   private volatile AttackSpeeds attackSpeeds = new AttackSpeeds(40.0, Collections.emptyMap());
 
   public ModuleAttackCooldown(OCMMain plugin) {
     super(plugin, "disable-attack-cooldown");
-    // Keep ownership cleanup registered while configuration changes reach individual regions.
-    if (RegionTasks.isFolia()) {
-      Bukkit.getPluginManager()
-          .registerEvent(
-              PlayerQuitEvent.class,
-              new Listener() {},
-              EventPriority.HIGH,
-              (listener, event) -> restoreOwnedAttackSpeed(((PlayerQuitEvent) event).getPlayer()),
-              plugin);
-    }
+    // Keep cleanup registered while reload changes reach players.
+    Bukkit.getPluginManager()
+        .registerEvent(
+            PlayerQuitEvent.class,
+            new Listener() {},
+            EventPriority.HIGH,
+            (listener, event) -> onPlayerQuit((PlayerQuitEvent) event),
+            plugin);
   }
 
   @Override
@@ -93,14 +90,12 @@ public class ModuleAttackCooldown extends OCMModule {
     }
   }
 
-  @EventHandler(priority = EventPriority.HIGH)
   public void onPlayerQuit(PlayerQuitEvent e) {
-    if (!RegionTasks.isFolia()) setAttackSpeed(e.getPlayer(), VANILLA_ATTACK_SPEED);
+    restoreOwnedAttackSpeed(e.getPlayer());
   }
 
   /**
-   * Adjusts the attack speed to the default or configured value, depending on whether the module is
-   * enabled.
+   * Applies the configured attack speed or restores the previous base value on disable.
    *
    * @param player the player to set the attack speed for
    */
@@ -109,13 +104,11 @@ public class ModuleAttackCooldown extends OCMModule {
   }
 
   private void adjustAttackSpeed(Player player, ItemStack mainHand) {
-    final boolean enabled = isEnabled(player);
-    if (!RegionTasks.isFolia()) {
-      setAttackSpeed(
-          player, enabled ? getConfiguredAttackSpeedBaseValue(mainHand) : VANILLA_ATTACK_SPEED);
-      return;
-    }
-    if (!enabled) {
+    adjustAttackSpeed(player, mainHand, false);
+  }
+
+  private void adjustAttackSpeed(Player player, ItemStack mainHand, boolean onlyChangedTarget) {
+    if (!isEnabled(player)) {
       restoreOwnedAttackSpeed(player);
       return;
     }
@@ -126,15 +119,15 @@ public class ModuleAttackCooldown extends OCMModule {
     final UUID id = player.getUniqueId();
     final double attackSpeed = getConfiguredAttackSpeedBaseValue(mainHand);
     final OwnedAttackSpeed previous = ownedAttackSpeeds.get(id);
+    if (onlyChangedTarget && previous != null && previous.target == attackSpeed) return;
+
     final double before = setAttackSpeed(player, attribute, attackSpeed);
-    if (before != attackSpeed) {
+    if (previous == null || previous.target != before || before != attackSpeed) {
       // Keep the original across OCM writes. A later foreign value starts a new period of
-      // ownership.
+      // ownership. Remember targets that already match so unrelated transfers leave them alone.
       final double original =
-          previous != null && previous.written == before ? previous.original : before;
+          previous != null && previous.target == before ? previous.original : before;
       ownedAttackSpeeds.put(id, new OwnedAttackSpeed(original, attackSpeed));
-    } else if (previous != null && previous.written != before) {
-      ownedAttackSpeeds.remove(id);
     }
   }
 
@@ -143,18 +136,18 @@ public class ModuleAttackCooldown extends OCMModule {
     if (owned == null) return;
 
     final AttributeInstance attribute = player.getAttribute(XAttribute.ATTACK_SPEED.get());
-    if (attribute != null && attribute.getBaseValue() == owned.written) {
+    if (attribute != null && attribute.getBaseValue() == owned.target) {
       setAttackSpeed(player, attribute, owned.original);
     }
   }
 
   private static final class OwnedAttackSpeed {
     final double original;
-    final double written;
+    final double target;
 
-    OwnedAttackSpeed(double original, double written) {
+    OwnedAttackSpeed(double original, double target) {
       this.original = original;
-      this.written = written;
+      this.target = target;
     }
   }
 
@@ -220,9 +213,11 @@ public class ModuleAttackCooldown extends OCMModule {
   private double setAttackSpeed(Player player, AttributeInstance attribute, double attackSpeed) {
     final double baseValue = attribute.getBaseValue();
     if (baseValue != attackSpeed) {
-      debug(
-          String.format("Setting attack speed to %.2f (was: %.2f)", attackSpeed, baseValue),
-          player);
+      if (Config.debugEnabled()) {
+        debug(
+            String.format("Setting attack speed to %.2f (was: %.2f)", attackSpeed, baseValue),
+            player);
+      }
       attribute.setBaseValue(attackSpeed);
     }
     return baseValue;
