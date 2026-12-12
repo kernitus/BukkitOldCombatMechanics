@@ -25,11 +25,13 @@ import org.bukkit.World
 import org.bukkit.attribute.AttributeInstance
 import org.bukkit.entity.EntityType
 import org.bukkit.entity.Player
+import org.bukkit.entity.Projectile
 import org.bukkit.entity.Zombie
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.HandlerList
 import org.bukkit.event.Listener
+import org.bukkit.event.entity.ProjectileLaunchEvent
 import org.bukkit.event.inventory.ClickType
 import org.bukkit.event.inventory.InventoryAction
 import org.bukkit.event.inventory.InventoryClickEvent
@@ -436,6 +438,56 @@ class AttackCooldownHeldItemIntegrationTest :
                         attackSpeedAttribute(player).baseValue = 7.0
                         api.forceDisableModuleForPlayer(player, "attack-frequency")
                         currentAttackSpeed(player) shouldBe 7.0
+                    }
+                } finally {
+                    cleanup(spawned)
+                }
+            }
+        }
+
+        test("throwing the selected trident updates attack speed after the successful launch").config(
+            enabledOrReasonIf = {
+                io.kotest.core.test.Enabled(
+                    Material.matchMaterial("TRIDENT") != null,
+                    "Tridents are absent from this server",
+                )
+            },
+        ) {
+            val tridentMaterial = checkNotNull(Material.matchMaterial("TRIDENT"))
+            val tridentType = EntityType.values().single { it.name == "TRIDENT" }
+            withAttackCooldownConfig(
+                genericAttackSpeed = 12.0,
+                heldItemAttackSpeeds = mapOf("TRIDENT" to 19.0),
+            ) {
+                val spawned = spawnFake(checkNotNull(Bukkit.getWorld("world")))
+                try {
+                    runSync {
+                        val player = spawned.player
+                        val inventory = player.inventory
+                        inventory.setItemInMainHand(ItemStack(tridentMaterial))
+                        fireJoin(player)
+                        currentAttackSpeed(player) shouldBe 19.0
+                        val projectile = player.world.spawnEntity(player.location, tridentType) as Projectile
+                        projectile.shooter = player
+                        try {
+                            completeInventoryTransaction {
+                                val cancelled = ProjectileLaunchEvent(projectile)
+                                cancelled.isCancelled = true
+                                Bukkit.getPluginManager().callEvent(cancelled)
+                                cancelled.isCancelled shouldBe true
+                            }
+                            currentAttackSpeed(player) shouldBe 19.0
+
+                            completeInventoryTransaction {
+                                val accepted = ProjectileLaunchEvent(projectile)
+                                Bukkit.getPluginManager().callEvent(accepted)
+                                accepted.isCancelled shouldBe false
+                                inventory.setItem(inventory.heldItemSlot, null)
+                            }
+                            currentAttackSpeed(player) shouldBe 12.0
+                        } finally {
+                            projectile.remove()
+                        }
                     }
                 } finally {
                     cleanup(spawned)

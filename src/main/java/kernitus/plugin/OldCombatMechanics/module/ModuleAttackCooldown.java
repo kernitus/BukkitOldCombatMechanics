@@ -24,6 +24,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
+import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerItemHeldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
@@ -34,6 +35,8 @@ import org.bukkit.inventory.ItemStack;
 
 /** Disables the attack cooldown. */
 public class ModuleAttackCooldown extends OCMModule {
+
+  private static final Material TRIDENT = Material.matchMaterial("TRIDENT");
 
   private final Map<UUID, OwnedAttackSpeed> ownedAttackSpeeds = new ConcurrentHashMap<>();
   private final HeldInventoryUpdates inventoryUpdates;
@@ -101,6 +104,20 @@ public class ModuleAttackCooldown extends OCMModule {
       adjustAttackSpeed(e.getPlayer());
     } else {
       adjustAttackSpeed(e.getPlayer(), e.getMainHandItem());
+    }
+  }
+
+  @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+  public void onTridentLaunch(ProjectileLaunchEvent event) {
+    if (TRIDENT == null
+        || !attackSpeeds.heldItemAttackSpeeds.containsKey(TRIDENT)
+        || !event.getEntityType().name().equals("TRIDENT")
+        || !(event.getEntity().getShooter() instanceof Player)) return;
+
+    final Player player = (Player) event.getEntity().getShooter();
+    if (isEnabled(player) && player.getInventory().getItemInMainHand().getType() == TRIDENT) {
+      // The selected trident may be consumed only after this launch has been accepted.
+      inventoryUpdates.reconcileLater(player);
     }
   }
 
