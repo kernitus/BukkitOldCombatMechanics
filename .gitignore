@@ -22,6 +22,7 @@ META-INF
 /build/
 /gradle/
 /.gradle/
+/.kotlin/
 .gradle-user/
 /.gradle-cache/
 /.gradle-local/
