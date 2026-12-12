@@ -7,7 +7,7 @@ package kernitus.plugin.OldCombatMechanics.module;
 
 import com.cryptomorin.xseries.XMaterial;
 import com.cryptomorin.xseries.XPotion;
-import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.ImmutableList;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -17,6 +17,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
 import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
+import kernitus.plugin.OldCombatMechanics.utilities.potions.PotionEffects;
+import kernitus.plugin.OldCombatMechanics.utilities.reflection.SpigotFunctionChooser;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
@@ -40,17 +42,19 @@ import org.bukkit.scheduler.BukkitTask;
 /** Customise the golden apple effects. */
 public class ModuleGoldenApple extends OCMModule {
 
-  // Default apple effects
-  // Gapple: absorption I, regen II
-  private static final Set<PotionEffectType> gappleEffects =
-      ImmutableSet.of(PotionEffectType.ABSORPTION, PotionEffectType.REGENERATION);
-  // Napple: absorption IV, regen II, fire resistance I, resistance I
-  private static final Set<PotionEffectType> nappleEffects =
-      ImmutableSet.of(
-          PotionEffectType.ABSORPTION,
-          PotionEffectType.REGENERATION,
-          PotionEffectType.FIRE_RESISTANCE,
-          XPotion.RESISTANCE.get());
+  private static final List<PotionEffect> NORMAL_NATIVE_EFFECTS =
+      ImmutableList.of(
+          new PotionEffect(PotionEffectType.ABSORPTION, 2400, 0, false),
+          new PotionEffect(PotionEffectType.REGENERATION, 100, 1, false));
+  private static final List<PotionEffect> ENCHANTED_NATIVE_EFFECTS =
+      ImmutableList.of(
+          new PotionEffect(PotionEffectType.ABSORPTION, 2400, 3, false),
+          new PotionEffect(PotionEffectType.REGENERATION, 400, 1, false),
+          new PotionEffect(PotionEffectType.FIRE_RESISTANCE, 6000, 0, false),
+          new PotionEffect(XPotion.RESISTANCE.get(), 6000, 0, false));
+  private static final SpigotFunctionChooser<PotionEffect, Object, Boolean> hasIcon =
+      SpigotFunctionChooser.apiCompatCall(
+          (effect, ignored) -> effect.hasIcon(), (effect, ignored) -> true);
   private static final XMaterial ENCHANTED_GOLDEN_APPLE = XMaterial.ENCHANTED_GOLDEN_APPLE;
   private ShapedRecipe enchantedAppleRecipe;
   private final Set<String> warnedUnknownEffectTypes = new HashSet<>();
@@ -175,7 +179,7 @@ public class ModuleGoldenApple extends OCMModule {
         isSettingEnabled("old-potion-effects") ? player.getActivePotionEffects() : null;
     pendingConsumptions
         .computeIfAbsent(uuid, ignored -> new CopyOnWriteArrayList<>())
-        .add(new Consumption(e, enchanted, now, before, settings));
+        .add(new Consumption(e, enchanted, now, before, player.getTicksLived(), settings));
     if (RegionTasks.isFolia()) {
       playerTasks.computeIfAbsent(
           uuid,
@@ -201,17 +205,50 @@ public class ModuleGoldenApple extends OCMModule {
 
   private void applyConsumptionEffects(Player player, Consumption consumption) {
     if (consumption.previousEffects == null) return;
-    final Set<PotionEffectType> defaults = consumption.enchanted ? nappleEffects : gappleEffects;
-    player.getActivePotionEffects().stream()
-        .map(PotionEffect::getType)
-        .filter(defaults::contains)
-        .forEach(player::removePotionEffect);
-    player.addPotionEffects(consumption.previousEffects);
+    final int elapsed = player.getTicksLived() - consumption.playerAge;
+    if (elapsed < 0) return;
+    final List<PotionEffect> defaults =
+        consumption.enchanted ? ENCHANTED_NATIVE_EFFECTS : NORMAL_NATIVE_EFFECTS;
+    for (PotionEffect nativeEffect : defaults) {
+      final PotionEffectType type = nativeEffect.getType();
+      final PotionEffect current = PotionEffects.getOrNull(player, type);
+      // The potion tick for the consume tick can occur after our snapshot. An equal-valued
+      // later grant is indistinguishable through the live effect API.
+      if (!matchesEffect(current, nativeEffect, elapsed + 1L)) continue;
+
+      final PotionEffect previous =
+          consumption.previousEffects.stream()
+              .filter(effect -> effect.getType().equals(type))
+              .findFirst()
+              .orElse(null);
+      if (matchesEffect(current, previous, elapsed + 1L)) continue;
+
+      player.removePotionEffect(type);
+      if (previous != null
+          && (previous.getDuration() < 0 || previous.getDuration() > elapsed)
+          && PotionEffects.getOrNull(player, type) == null) {
+        player.addPotionEffect(previous);
+      }
+    }
     applyEffects(
         player,
         consumption.enchanted
             ? consumption.settings.enchantedEffects
             : consumption.settings.normalEffects);
+  }
+
+  private static boolean matchesEffect(PotionEffect current, PotionEffect expected, long ticks) {
+    if (current == null || expected == null) return false;
+    final int duration = current.getDuration();
+    final int expectedDuration = expected.getDuration();
+    final long elapsed = (long) expectedDuration - duration;
+    return (duration < 0 || expectedDuration < 0
+            ? duration == expectedDuration
+            : elapsed >= 0 && elapsed <= ticks)
+        && current.getAmplifier() == expected.getAmplifier()
+        && current.isAmbient() == expected.isAmbient()
+        && current.hasParticles() == expected.hasParticles()
+        && hasIcon.apply(current, null).equals(hasIcon.apply(expected, null));
   }
 
   private boolean applyItemCooldown(
@@ -553,6 +590,7 @@ public class ModuleGoldenApple extends OCMModule {
     private final boolean enchanted;
     private final Instant started;
     private final Collection<PotionEffect> previousEffects;
+    private final int playerAge;
     private final Cooldown settings;
 
     private Consumption(
@@ -560,11 +598,13 @@ public class ModuleGoldenApple extends OCMModule {
         boolean enchanted,
         Instant started,
         Collection<PotionEffect> previousEffects,
+        int playerAge,
         Cooldown settings) {
       this.event = event;
       this.enchanted = enchanted;
       this.started = started;
       this.previousEffects = previousEffects;
+      this.playerAge = playerAge;
       this.settings = settings;
     }
   }

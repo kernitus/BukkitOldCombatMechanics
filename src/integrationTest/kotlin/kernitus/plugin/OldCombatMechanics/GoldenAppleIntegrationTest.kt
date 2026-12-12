@@ -295,6 +295,31 @@ class GoldenAppleIntegrationTest :
                 regeneration?.amplifier shouldBe 3
             }
 
+            test("apple correction preserves later plugin changes and restores displaced absorption") {
+                withConfig {
+                    ocm.config.set("old-golden-apples.old-potion-effects", true)
+                    module.reload()
+                    runSync {
+                        val previousAbsorption = PotionEffect(PotionEffectType.ABSORPTION, 3600, 0, false)
+                        val laterRegeneration = PotionEffect(PotionEffectType.REGENERATION, 900, 5, false)
+                        player.addPotionEffect(previousAbsorption)
+                        player.addPotionEffect(PotionEffect(PotionEffectType.SPEED, 200, 0))
+
+                        callConsume(enchantedAppleItem()).isCancelled shouldBe false
+                        // Model the native absorption grant and foreign edits before the deferred task.
+                        player.removePotionEffect(PotionEffectType.ABSORPTION)
+                        player.addPotionEffect(PotionEffect(PotionEffectType.ABSORPTION, 2400, 3, false))
+                        player.addPotionEffect(laterRegeneration)
+                        player.removePotionEffect(PotionEffectType.SPEED)
+                        drainAppleTask()
+
+                        player.getPotionEffectCompat(PotionEffectType.ABSORPTION) shouldBe previousAbsorption
+                        player.getPotionEffectCompat(PotionEffectType.REGENERATION) shouldBe laterRegeneration
+                        player.getPotionEffectCompat(PotionEffectType.SPEED) shouldBe null
+                    }
+                }
+            }
+
             test("old-potion-effects disabled leaves effects unchanged") {
                 withConfig {
                     ocm.config.set("old-golden-apples.old-potion-effects", false)
