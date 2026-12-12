@@ -68,7 +68,9 @@ projectile-launch:
   bow-boost: false
 
 modesets:
+  # Names are case-insensitive. Declaring both old and Old prevents the configuration from loading.
   # Modesets are lists of modules that are enabled for a player in that mode.
+  # Use a list even for a single module, e.g. arena: [ "old-tool-damage" ].
   # You can create, remove, and rename as many modesets as you like by modifying the list below.
   # Mixed-mode ownership: offensive direct PvP mechanics follow the attacker's mode.
   # Armour and shields follow the defender's mode.
@@ -91,9 +93,10 @@ modesets:
     - "old-golden-apples"
 
 worlds:
-  # Controls which modesets are allowed in each world.
+  # Use a list for each world, even for one modeset, e.g. [ "old" ].
   # __default__ is used for worlds not listed by name.
-  # The first modeset in each list is the default for players in that world.
+  # The first declared modeset in each list is the default. Unknown names are ignored.
+  # An empty list allows all modesets. With only unknown names, only global modules and explicit plugin overrides apply.
   # If you create a new modeset, add it to __default__ or to each world where it should be available.
   __default__: [ "old", "new" ]
   # world: [ "old", "new" ]
@@ -104,7 +107,7 @@ worlds:
 
 mode-permissions:
   # When enabled, players can only select modesets for which they have oldcombatmechanics.modeset.<modeset>.
-  # Join and world-change fallback will also ignore modesets the player cannot use.
+  # When choosing a fallback on join, world change or reload, OCM skips modesets the player cannot use.
   enabled: false
 
 mode-messages:
@@ -430,6 +433,7 @@ old-golden-apples:
   # and enchanted golden apples the same as it was in pre-1.9
   old-potion-effects: true
   # Potion effects for golden apples
+  # Use {} for an empty effect mapping on either type of apple.
   # Duration is in seconds
   # Amplifier is the potion level-1, so Regeneration IV would be amplifier 3
   golden-apple-effects:
@@ -483,6 +487,7 @@ old-potion-effects:
 
   # DURATION: (in seconds)
   # Durations are seconds; fractional values are rounded to the nearest server tick.
+  # Use {} for an empty drinkable or splash duration mapping.
   potion-durations:
     drinkable:
       regeneration: 45
@@ -628,8 +633,8 @@ disable-enderpearl-cooldown:
 
 chorus-fruit:
   # This makes the chorus fruit behaviour configurable
-  # The maximum distance the fruit can teleport the player. This a PER AXIS value, so this outlines a cube with
-  # 2 * max-teleportation-distance as the side length
+  # Search up to this many blocks in each direction, including up and down. The search cube has
+  # sides of twice this distance. If no safe spot is found, the original destination is kept.
   # Vanilla default is 8.
   # Setting this to 0 disables chorus fruit teleport.
   # Setting this to a value greater than 8 MIGHT CAUSE CONFLICTS with bukkit's internal anti cheat

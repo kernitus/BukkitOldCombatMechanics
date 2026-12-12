@@ -47,8 +47,10 @@ SpigotMC and BukkitDev are download venues; their listings do not imply support 
 <hr/>
 
 ## 🧰 Modesets
-- Each world has a default modeset and a list of allowed modesets. For example, you can offer 1.8-style PvP in an arena and keep vanilla rules in survival.
+- Give each world a list of allowed modesets, even for one choice such as `[old]`. For example, you can offer 1.8-style PvP in an arena and keep vanilla rules in survival.
+- Modeset names must be unique regardless of case. List the modules in each modeset, even if it contains just one. The first valid name in a world’s list is its default. An empty list allows all modesets. If every name is unknown, only global modules and explicit plugin overrides apply.
 - Players can check their current modeset with `/ocm mode` and change it with `/ocm mode <name>`.
+- If a player has no modeset or a reload removes their current modeset from the world, OCM selects the first modeset they can use there or clears their selection if none is permitted.
 - With `mode-permissions.enabled` set to `true`, grant `oldcombatmechanics.modeset.<name>` for one modeset or `oldcombatmechanics.modeset.*` for all modesets. An explicit denial for a named modeset takes precedence. If no modeset is permitted on join or world change, only globally enabled modules and explicit plugin overrides apply to the player.
 
 ## 🏟 Built for minigames and PvP networks
@@ -69,16 +71,16 @@ Features are grouped in `module`s as listed below, and can be individually confi
 #### ⚔ Combat
 *Tweak timing, damage, and reach.*
 - **Attack cooldown:** adjust or remove 1.9+ cooldown
-- **Attack frequency:** set global hit delay
+- **Attack frequency:** set separate hit delays for players and mobs. On ordinary Paper, disabling OCM restores the previous delay for loaded mobs unless another plugin has changed it.
 - **Tool damage:** pre-1.9 weapon values
 - **Attack range (Paper 1.21.11+):** 1.8-style reach
-- **Critical hits:** control crit multiplier
+- **Critical hits:** set the damage multiplier. Set `old-critical-hits.allow-sprinting` to `false` to prevent critical hits while sprinting.
 - **Player regen:** tune regen rates
 
 #### 🤺 Armour
 *Balance defence and wear.*
 - **Armour strength:** scale armour protection
-- **Armour durability:** change durability loss
+- **Armour durability:** set wear from ordinary damage. When Paper reports wear before and after Unbreaking, OCM scales the server’s result to the configured amount without rerolling the enchantment.
 - **Armour swapping** (`disable-armour-swapping`) prevents right-clicking armour or elytra from replacing worn equipment. Players can still fill empty slots and change gear in their inventory. The module is disabled by default.
 
 #### 🛡 Swords & Shields
@@ -98,16 +100,16 @@ Features are grouped in `module`s as listed below, and can be individually confi
 
 #### 🧙 Gapples & Potions
 *Change consumable power.*
-- **Golden apples:** customise effects and restore the enchanted golden apple recipe. Automated crafters follow the world’s default modeset and `old-golden-apples.enchanted-golden-apple-crafting` for OCM’s recipe. Enabling `old-golden-apples.no-conflict-mode` bypasses these recipe checks.
-- **Potion effects and duration:** old-style values
-- **Chorus fruit:** teleport behaviour and range
+- **Golden apples:** customise effects and restore the enchanted golden apple recipe. Use `{}` for an empty effect mapping. Player crafting tables follow the player’s settings even after a reload. Automated crafters follow the world’s default modeset and `old-golden-apples.enchanted-golden-apple-crafting` for OCM’s recipe. Enabling `old-golden-apples.no-conflict-mode` bypasses these recipe checks.
+- **Potion effects and duration:** restore old-style values. Use `{}` for an empty duration mapping. Throwing a splash or lingering potion changes the effects on the projectile and leaves any potions still in hand unchanged. Active Weakness follows the destination world’s combat rules when a player changes worlds.
+- **Chorus fruit:** customise teleport range. The search considers ground above and below the player, respects the world’s minimum height, checks for walls and fluids around the player and preserves the player’s viewing direction. Older servers use stricter landing checks. If no safe spot is found, the original destination is kept.
 
 #### ❌ New feature disabling
 *Toggle later-version mechanics.*
 - **Item crafting:** block selected items in player crafting grids and automated crafters. Crafters follow the rules for their world.
 - **Offhand:** restrict which items players can hold in their offhand. On join or reload, blocked items return to the inventory. Any excess drops at the player’s feet.
 - **New attack sounds:** mute new swing sounds
-- **Enderpearl cooldown:** enable or remove cooldown
+- **Ender pearl cooldown:** set the full interval between throws in seconds or remove the delay. On older servers that require a replacement pearl, successful throws keep the original velocity, play the throw sound and count towards pearl use.
 - **Brewing stand refuel:** alter fuel use
 - **Burn delay:** adjust fire tick delay
 
