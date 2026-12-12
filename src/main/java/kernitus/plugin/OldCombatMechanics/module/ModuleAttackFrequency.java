@@ -38,6 +38,8 @@ public class ModuleAttackFrequency extends OCMModule {
   public ModuleAttackFrequency(OCMMain plugin) {
     super(plugin, "attack-frequency");
     readDelays();
+    // Folia shutdown cannot schedule writes on the regions that own these mobs.
+    if (!RegionTasks.isFolia()) plugin.addDisableListener(this::restoreMobDelays);
     // Keep cleanup registered while reload changes reach players.
     Bukkit.getPluginManager()
         .registerEvent(
@@ -143,10 +145,7 @@ public class ModuleAttackFrequency extends OCMModule {
 
   private void updateMobDelay(LivingEntity mob, World world) {
     if (!isEnabled(world)) {
-      final Delay owned = mobDelays.remove(mob);
-      if (owned != null && mob.getMaximumNoDamageTicks() == owned.written) {
-        mob.setMaximumNoDamageTicks(owned.original);
-      }
+      restoreMobDelay(mob, mobDelays.remove(mob));
       return;
     }
 
@@ -161,5 +160,19 @@ public class ModuleAttackFrequency extends OCMModule {
     final int original = previous != null && previous.written == live ? previous.original : live;
     mob.setMaximumNoDamageTicks(delay);
     mobDelays.put(mob, new Delay(original, delay));
+  }
+
+  private static void restoreMobDelay(LivingEntity mob, Delay owned) {
+    if (owned != null && mob.getMaximumNoDamageTicks() == owned.written) {
+      mob.setMaximumNoDamageTicks(owned.original);
+    }
+  }
+
+  private void restoreMobDelays() {
+    mobDelays.forEach(
+        (mob, owned) -> {
+          if (mob.isValid()) restoreMobDelay(mob, owned);
+        });
+    mobDelays.clear();
   }
 }

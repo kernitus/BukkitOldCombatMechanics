@@ -23,7 +23,10 @@ import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.entity.Cow;
 import org.bukkit.event.HandlerList;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -256,10 +259,41 @@ public final class PlatformStartupObserver extends JavaPlugin {
         .callSyncMethod(
             this,
             () -> {
-              Bukkit.getPluginManager().disablePlugin(ocm);
-              require(!ocm.isEnabled(), "Plugin remained enabled after shutdown");
-              require(!packetReady(packetSupport), "Packet backend remained ready after shutdown");
-              require(!flag(ocm, "storageInitialised"), "Storage shutdown did not finish");
+              final World world = Bukkit.getWorlds().get(0);
+              final Location location = world.getSpawnLocation().add(0, 3, 0);
+              final Cow owned = world.spawn(location, Cow.class);
+              final Cow foreign = world.spawn(location, Cow.class);
+              try {
+                final int vanillaDelay = 20;
+                final int configuredDelay =
+                    ((JavaPlugin) ocm).getConfig().getInt("attack-frequency.mobDelay");
+                require(
+                    configuredDelay != vanillaDelay,
+                    "Probe requires a change to native mob immunity");
+                require(
+                    owned.getMaximumNoDamageTicks() == configuredDelay,
+                    "OCM did not set the mob delay");
+                require(
+                    foreign.getMaximumNoDamageTicks() == configuredDelay,
+                    "OCM did not set the control mob delay");
+                final int foreignDelay = 33;
+                foreign.setMaximumNoDamageTicks(foreignDelay);
+
+                Bukkit.getPluginManager().disablePlugin(ocm);
+                require(!ocm.isEnabled(), "Plugin remained enabled after shutdown");
+                require(
+                    !packetReady(packetSupport), "Packet backend remained ready after shutdown");
+                require(!flag(ocm, "storageInitialised"), "Storage shutdown did not finish");
+                require(
+                    owned.getMaximumNoDamageTicks() == vanillaDelay,
+                    "OCM left its hit delay on a loaded mob after shutdown");
+                require(
+                    foreign.getMaximumNoDamageTicks() == foreignDelay,
+                    "Shutdown overwrote a hit delay set by another plugin");
+              } finally {
+                owned.remove();
+                foreign.remove();
+              }
               return null;
             })
         .get(10, TimeUnit.SECONDS);
@@ -283,7 +317,8 @@ public final class PlatformStartupObserver extends JavaPlugin {
 
   private void require(boolean condition, String message) {
     checks++;
-    if (!condition) throw new AssertionError(message);
+    // Bukkit's callSyncMethod forwards exceptions to Future.get(), but can swallow errors.
+    if (!condition) throw new IllegalStateException(message);
   }
 
   private void write(String result, String details) {
