@@ -141,7 +141,7 @@ class ProjectileLaunchCoordinator(
             config
                 .getStringList("projectile-launch.custom-bows")
                 .mapNotNull { name ->
-                    Material.matchMaterial(name.trim()).also {
+                    Material.matchMaterial(name.trim().removePrefix("minecraft:")).also {
                         if (it == null) plugin.logger.warning("Unknown projectile-launch.custom-bows material: $name")
                     }
                 }.toSet()

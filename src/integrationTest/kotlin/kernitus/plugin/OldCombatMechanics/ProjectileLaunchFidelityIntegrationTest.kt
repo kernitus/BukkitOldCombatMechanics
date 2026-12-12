@@ -19,8 +19,9 @@ import kernitus.plugin.OldCombatMechanics.api.PlayerModuleOverride
 import kernitus.plugin.OldCombatMechanics.utilities.Config
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerModuleOverrides
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Location
@@ -37,6 +38,7 @@ import org.bukkit.event.HandlerList
 import org.bukkit.event.Listener
 import org.bukkit.event.entity.EntityDamageByEntityEvent
 import org.bukkit.event.entity.EntityShootBowEvent
+import org.bukkit.event.entity.ProjectileHitEvent
 import org.bukkit.event.entity.ProjectileLaunchEvent
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.java.JavaPlugin
@@ -85,6 +87,30 @@ class ProjectileLaunchFidelityIntegrationTest :
         var incoming: Vector? = null
         var incomingPosition: Vector? = null
         var force = 0.0
+
+        suspend fun nextTick() {
+            suspendCancellableCoroutine<Unit> { continuation ->
+                Bukkit.getScheduler().runTaskLater(plugin, Runnable { continuation.resume(Unit) }, 1L)
+            }
+        }
+
+        val hasUseClock = LivingEntity::class.java.methods.any { it.name == "getItemUseRemainingTime" }
+
+        suspend fun chargeItem(ticks: Int = 22) {
+            if (!hasUseClock) {
+                if (LivingEntity::class.java.methods.any { it.name == "getHandRaisedTime" }) {
+                    withTimeout(5_000) { while (player.handRaisedTime < ticks) nextTick() }
+                    return
+                }
+                repeat(ticks) { nextTick() }
+                return
+            }
+            val start = player.itemUseRemainingTime
+            check(start > ticks) { "Native item use did not start" }
+            withTimeout(5_000) {
+                while (start - player.itemUseRemainingTime < ticks) nextTick()
+            }
+        }
 
         fun configure(names: List<String>) {
             ocm.config.set("always_enabled_modules", names)
@@ -272,7 +298,7 @@ class ProjectileLaunchFidelityIntegrationTest :
             settle: Boolean = true,
         ) {
             val move = movementSender()
-            if (settle) delay(100)
+            if (settle) repeat(2) { nextTick() }
             player.velocity = Vector(0.7, 0.3, -0.2)
             move(Vector(0.3, if (grounded) 0.0 else 0.25, 0.1), grounded)
             val handle = player.javaClass.getMethod("getHandle").invoke(player)
@@ -300,7 +326,7 @@ class ProjectileLaunchFidelityIntegrationTest :
             player.gameMode = GameMode.CREATIVE
             player.allowFlight = true
             player.isFlying = true
-            delay(100)
+            repeat(2) { nextTick() }
             player.teleport(Location(player.world, 8.0, 180.0, 8.0, 37f, 24f))
             player.velocity = Vector()
             if (launchType != null) {
@@ -552,7 +578,7 @@ class ProjectileLaunchFidelityIntegrationTest :
                 }
                 useProjectileItem(player, snowball)
                 val projectile = checkNotNull(cancelled)
-                delay(100)
+                repeat(2) { nextTick() }
                 projectile.isValid shouldBe false
                 nativeTestProjectiles(player).isEmpty() shouldBe true
             }
@@ -563,7 +589,7 @@ class ProjectileLaunchFidelityIntegrationTest :
             val handler =
                 object : java.util.logging.Handler() {
                     override fun publish(record: java.util.logging.LogRecord) {
-                        warnings.add(record.message)
+                        warnings.add(record.message.removePrefix("[${ocm.description.prefix ?: ocm.name}] "))
                     }
 
                     override fun flush() {}
@@ -580,7 +606,7 @@ class ProjectileLaunchFidelityIntegrationTest :
                     configure(listOf(offset))
                     player.inventory.addItem(ItemStack(Material.ARROW, 64))
                     useProjectileItem(player, Material.BOW)
-                    delay(1100)
+                    chargeItem()
                     releaseProjectileItem(player)
                     val arrow = nativeTestProjectiles(player).filterIsInstance<Arrow>().single()
                     entities.add(arrow)
@@ -631,7 +657,7 @@ class ProjectileLaunchFidelityIntegrationTest :
                     if (charge == 5) configure(listOf(trajectory, offset))
                     player.inventory.addItem(ItemStack(Material.ARROW, 64))
                     useProjectileItem(player, bow)
-                    delay(charge * 50L)
+                    chargeItem(charge)
                     if (modern) moveThroughConnection(false, false)
                     val inherited = if (modern && charge == 5) nativeMotion() else Vector()
                     releaseProjectileItem(player)
@@ -669,7 +695,7 @@ class ProjectileLaunchFidelityIntegrationTest :
 
         val bowBoostFixture =
             modern &&
-                LivingEntity::class.java.methods.any { it.name == "getItemUseRemainingTime" } &&
+                hasUseClock &&
                 Projectile::class.java.methods.any { it.name == "hasLeftShooter" }
         for (case in listOf("disabled", "enabled", "combined", "combined disabled", "combined edited", "cancelled")) {
             test("running bow boost $case").config(
@@ -680,12 +706,6 @@ class ProjectileLaunchFidelityIntegrationTest :
                     )
                 },
             ) {
-                suspend fun nextTick() {
-                    suspendCancellableCoroutine<Unit> { continuation ->
-                        Bukkit.getScheduler().runTaskLater(plugin, Runnable { continuation.resume(Unit) }, 1L)
-                    }
-                }
-
                 val enabled = !case.endsWith("disabled")
                 ocm.config.set("projectile-launch.bow-boost", enabled)
                 val expectHit = enabled && case != "cancelled"
@@ -787,7 +807,7 @@ class ProjectileLaunchFidelityIntegrationTest :
                 Config.reload()
                 player.inventory.addItem(ItemStack(Material.ARROW, 64))
                 useProjectileItem(player, bow)
-                delay(1100)
+                chargeItem()
                 releaseProjectileItem(player)
                 val native = nativeTestProjectiles(player).filterIsInstance<Arrow>().single()
                 entities.add(native)
@@ -799,7 +819,7 @@ class ProjectileLaunchFidelityIntegrationTest :
                 ocm.saveConfig()
                 Config.reload()
                 useProjectileItem(player, bow)
-                delay(1100)
+                chargeItem()
                 if (modern) moveThroughConnection(false, false)
                 releaseProjectileItem(player)
                 val corrected = nativeTestProjectiles(player).filterIsInstance<Arrow>().single()
@@ -831,7 +851,7 @@ class ProjectileLaunchFidelityIntegrationTest :
                 }
                 player.inventory.addItem(ItemStack(Material.ARROW, 64))
                 useProjectileItem(player, Material.BOW)
-                delay(1100)
+                chargeItem()
                 // Keep the replacement stationary during charging, then restore the foreign motion.
                 replacement.teleport(player.eyeLocation)
                 replacement.velocity = velocity
@@ -1001,11 +1021,11 @@ class ProjectileLaunchFidelityIntegrationTest :
                 }
             val block = world.getBlockAt(-1, 181, 9)
             val state = block.state
-            var collision: org.bukkit.event.entity.ProjectileHitEvent? = null
+            val collision = CompletableDeferred<ProjectileHitEvent>()
             try {
                 block.type = Material.STONE
                 player.teleport(Location(world, 0.1, 180.0, 8.0, 0f, 0f))
-                delay(150)
+                repeat(3) { nextTick() }
                 listen(launchType ?: ProjectileLaunchEvent::class.java, EventPriority.LOW) { event ->
                     val projectile =
                         if (event is ProjectileLaunchEvent) {
@@ -1018,17 +1038,18 @@ class ProjectileLaunchFidelityIntegrationTest :
                         }
                     projectile.velocity = Vector(0.0, 0.0, 1.5)
                 }
-                listen(org.bukkit.event.entity.ProjectileHitEvent::class.java, EventPriority.MONITOR) { event ->
-                    val hit = event as org.bukkit.event.entity.ProjectileHitEvent
-                    if (hit.entity.shooter == player) collision = hit
+                listen(ProjectileHitEvent::class.java, EventPriority.MONITOR) { event ->
+                    val hit = event as ProjectileHitEvent
+                    if (hit.entity.shooter == player) collision.complete(hit)
                 }
                 val projectile = launch(snowball)
                 projectile.isValid shouldBe true
                 if (modern) {
                     assertVector(projectile.location.toVector(), Vector(-0.06, 181.52, 8.0), 1e-6)
-                    delay(100)
-                    checkNotNull(collision).hitBlock shouldBe block
-                    (checkNotNull(collision).entity.ticksLived <= 2) shouldBe true
+                    val hit = withTimeout(5_000) { collision.await() }
+                    hit.entity shouldBe projectile
+                    hit.hitBlock shouldBe block
+                    (hit.entity.ticksLived <= 2) shouldBe true
                 } else {
                     assertVector(projectile.location.toVector(), checkNotNull(incomingPosition))
                     assertVector(projectile.velocity, Vector(0.0, 0.0, 1.5))
@@ -1092,7 +1113,7 @@ class ProjectileLaunchFidelityIntegrationTest :
             if (bow) {
                 player.inventory.addItem(ItemStack(Material.ARROW, 64))
                 useProjectileItem(player, Material.BOW)
-                delay(1100)
+                chargeItem()
             }
             if (modern) moveThroughConnection(false, false)
         }
@@ -1316,7 +1337,7 @@ class ProjectileLaunchFidelityIntegrationTest :
                     }
                 }
                 useProjectileItem(player, material)
-                delay(1100)
+                chargeItem()
                 releaseProjectileItem(player)
                 val projectile = nativeTestProjectiles(player).single()
                 entities.add(projectile)
