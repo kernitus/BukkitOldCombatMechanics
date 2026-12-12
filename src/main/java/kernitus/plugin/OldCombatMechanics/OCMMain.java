@@ -286,6 +286,15 @@ public class OCMMain extends JavaPlugin {
                   });
             });
 
+    for (Hook hook : hooks) {
+      try {
+        hook.deinit(this);
+      } catch (RuntimeException | LinkageError e) {
+        logger.log(Level.WARNING, "Could not unregister " + hook.getClass().getSimpleName(), e);
+      }
+    }
+    hooks.clear();
+
     if (storageInitialised) {
       PlayerStorage.close();
       storageInitialised = false;

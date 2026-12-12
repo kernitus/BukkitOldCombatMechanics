@@ -96,12 +96,12 @@ public class PlaceholderAPIHook implements Hook {
           }
         };
 
-    expansion.register();
+    if (!expansion.register()) expansion = null;
   }
 
   @Override
   public void deinit(OCMMain plugin) {
-    if (expansion != null) {
+    if (expansion != null && expansion.isRegistered()) {
       expansion.unregister();
     }
   }
