@@ -27,30 +27,32 @@ if [ "$#" -eq 0 ]; then
 fi
 
 versions="1.19.2,1.21.11"
-reason="default modern coverage for uncertain changes"
-filters=""
+reason="modern Paper coverage"
+config_only=true
+legacy=false
 
 for path in "$@"; do
   case "$path" in
-    src/main/resources/config.yml|*config*|*modeset*|*Module*)
-      versions="1.12,1.19.2,1.21.11"
-      reason="config or module assignment changes benefit from legacy and modern coverage"
-      filters="-Dkotest.filter.specs=*Module*,*Config*,*Modeset*"
-      ;;
-    *Packet*|*packet*|*FakePlayer*|*fake-player*)
-      versions="1.19.2,1.21.11"
-      reason="packet or fake-player areas need modern Paper/PacketEvents coverage"
-      ;;
-    *reflection*|*nms*|*legacy*|*1_12*)
-      versions="1.12,1.19.2"
-      reason="legacy or reflective code should include the Java 8-era path"
-      ;;
+    src/main/resources/config.yml|*/Config.java|*/ConfigUtils.java|*/OCMConfigHandler.java|*/ModesetListener.java)
+      legacy=true
+      continue ;;
+    *Module*|*reflection*|*nms*|*legacy*|*1_12*) legacy=true ;;
   esac
+  config_only=false
 done
+
+filters=""
+if [ "$legacy" = true ]; then
+  versions="1.12,$versions"
+  reason="include legacy Paper alongside modern versions"
+  if [ "$config_only" = true ]; then
+    filters="*(Module|Config|Modeset)*"
+  fi
+fi
 
 printf 'Recommended versions: %s\n' "$versions"
 printf 'Reason: %s\n' "$reason"
 [ -z "$filters" ] || printf 'Suggested filter: %s\n' "$filters"
 printf 'Run with: scripts/run-integration-matrix.sh -v %s' "$versions"
-[ -z "$filters" ] || printf ' -- %s' "$filters"
+[ -z "$filters" ] || printf " -s '%s'" "$filters"
 printf '\n'
