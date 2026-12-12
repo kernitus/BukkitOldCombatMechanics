@@ -91,6 +91,7 @@ public class ModuleChorusFruit extends OCMModule {
         plugin,
         player,
         () -> {
+          if (e.isCancelled() || e.getItem().getType() != Material.CHORUS_FRUIT) return;
           final int newFoodLevel = Math.min(hungerValue + previousFoodLevel, 20);
           final float newSaturation =
               Math.min((float) (saturationValue + previousSaturation), newFoodLevel);

@@ -11,6 +11,8 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.doubles.shouldBeLessThanOrEqual
+import io.kotest.matchers.shouldBe
+import kernitus.plugin.OldCombatMechanics.module.ModuleChorusFruit
 import kernitus.plugin.OldCombatMechanics.utilities.CompatibilityCapabilities
 import kernitus.plugin.OldCombatMechanics.utilities.Config
 import org.bukkit.Bukkit
@@ -18,7 +20,9 @@ import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.block.BlockFace
 import org.bukkit.block.BlockState
+import org.bukkit.event.player.PlayerItemConsumeEvent
 import org.bukkit.event.player.PlayerTeleportEvent
+import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.java.JavaPlugin
 import java.io.File
 import kotlin.math.abs
@@ -40,6 +44,71 @@ class ChorusFruitIntegrationTest :
             return feetPassable && headPassable && below.type.isSolid
         }
 
+        fun enableChorusFruit() {
+            val config = ocm.config
+            val module = "chorus-fruit"
+            config.set(
+                "always_enabled_modules",
+                (config.getStringList("always_enabled_modules") + module).distinct(),
+            )
+            config.set("disabled_modules", config.getStringList("disabled_modules").filterNot { it == module })
+            checkNotNull(config.getConfigurationSection("modesets")).let { modesets ->
+                modesets.getKeys(false).forEach { name ->
+                    modesets.set(name, modesets.getStringList(name).filterNot { it == module })
+                }
+            }
+            config.set("$module.max-teleportation-distance", 1.0)
+            config.set("$module.prevent-eating", false)
+            config.set("$module.hunger-value", 5)
+            config.set("$module.saturation-value", 3.0)
+            ocm.saveConfig()
+            Config.reload()
+        }
+
+        test("only a completed chorus fruit consumption grants nutrition") {
+            val configFile = File(ocm.dataFolder, "config.yml")
+            val originalConfig = configFile.readText()
+            val fake = FakePlayer(testPlugin)
+            try {
+                enableChorusFruit()
+                fake.spawn(checkNotNull(Bukkit.getWorld("world")).spawnLocation)
+                val player = fake.requireBukkitPlayer()
+                val module = ModuleLoader.getModules().filterIsInstance<ModuleChorusFruit>().single()
+                player.foodLevel = 10
+                player.saturation = 0f
+
+                fun consume(
+                    change: (PlayerItemConsumeEvent) -> Unit,
+                ) {
+                    val event = PlayerItemConsumeEvent(player, ItemStack(Material.CHORUS_FRUIT))
+                    val scheduler = Bukkit.getScheduler()
+                    val before = scheduler.pendingTasks.map { it.taskId }.toSet()
+                    module.onEat(event)
+                    change(event)
+                    val task = scheduler.pendingTasks.single { it.owner == ocm && it.isSync && it.taskId !in before }
+                    try {
+                        (task as Runnable).run()
+                    } finally {
+                        task.cancel()
+                    }
+                }
+
+                consume({ it.isCancelled = true })
+                player.foodLevel shouldBe 10
+                player.saturation shouldBe 0f
+                consume({ it.setItem(ItemStack(Material.APPLE)) })
+                player.foodLevel shouldBe 10
+                player.saturation shouldBe 0f
+                consume({})
+                player.foodLevel shouldBe 15
+                player.saturation shouldBe 3f
+            } finally {
+                fake.removePlayer()
+                configFile.writeText(originalConfig)
+                Config.reload()
+            }
+        }
+
         test("chorus fruit custom distance teleports to a safe spot") {
             val world = checkNotNull(Bukkit.getWorld("world"))
             val origin = Location(world, 0.5, 101.0, 0.5)
@@ -58,22 +127,7 @@ class ChorusFruitIntegrationTest :
                     }
                 }
 
-                val config = ocm.config
-                val module = "chorus-fruit"
-                config.set(
-                    "always_enabled_modules",
-                    (config.getStringList("always_enabled_modules") + module).distinct(),
-                )
-                config.set("disabled_modules", config.getStringList("disabled_modules").filterNot { it == module })
-                checkNotNull(config.getConfigurationSection("modesets")).let { modesets ->
-                    modesets.getKeys(false).forEach { name ->
-                        modesets.set(name, modesets.getStringList(name).filterNot { it == module })
-                    }
-                }
-                config.set("$module.max-teleportation-distance", 1.0)
-                ocm.saveConfig()
-                Config.reload()
-
+                enableChorusFruit()
                 val fake = FakePlayer(testPlugin)
                 fake.spawn(origin)
                 try {
