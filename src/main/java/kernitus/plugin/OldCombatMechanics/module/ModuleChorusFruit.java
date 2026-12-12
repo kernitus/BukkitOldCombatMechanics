@@ -16,6 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
+import java.util.function.DoubleSupplier;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.CompatibilityCapabilities;
 import kernitus.plugin.OldCombatMechanics.utilities.MathsHelper;
@@ -35,7 +36,6 @@ import org.bukkit.World;
 import org.bukkit.attribute.Attribute;
 import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.block.Block;
-import org.bukkit.block.BlockFace;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -52,9 +52,13 @@ public class ModuleChorusFruit extends OCMModule {
 
   private static final int VANILLA_HUNGER = 4;
   private static final float VANILLA_SATURATION = 2.4f;
+  private static volatile boolean paperCollisionAvailable = true;
   private static final SpigotFunctionChooser<FoodLevelChangeEvent, Object, ItemStack> foodItem =
       SpigotFunctionChooser.apiCompatCall(
           (event, ignored) -> event.getItem(), (event, ignored) -> null);
+  private static final SpigotFunctionChooser<World, Object, Integer> minimumHeight =
+      SpigotFunctionChooser.apiCompatCall(
+          (world, ignored) -> world.getMinHeight(), (world, ignored) -> 0);
 
   private final ConcurrentHashMap<UUID, Search> searches = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<UUID, PlayerItemConsumeEvent> chorusConsumptions =
@@ -63,8 +67,8 @@ public class ModuleChorusFruit extends OCMModule {
   private final AtomicBoolean warnedTeleportSequence = new AtomicBoolean();
   private final AtomicBoolean warnedImpulseReset = new AtomicBoolean();
 
-  private BiFunction<Location, Double, Location> foliaCandidate =
-      (origin, distance) -> candidate(origin, distance, origin.getWorld().getMaxHeight());
+  private DoubleSupplier random = () -> ThreadLocalRandom.current().nextDouble();
+  private BiFunction<Location, Double, Location> foliaCandidate = this::candidate;
 
   public ModuleChorusFruit(OCMMain plugin) {
     super(plugin, "chorus-fruit");
@@ -199,15 +203,13 @@ public class ModuleChorusFruit extends OCMModule {
       return;
     }
 
-    final int maxheight = toLocation.getWorld().getMaxHeight();
-
     final Location origin = player.getLocation();
     Location chosen = null;
     // Mirror vanilla chorus fruit: up to 16 attempts to find a safe spot
     for (int i = 0; i < 16; i++) {
-      final Location candidate = candidate(origin, distance, maxheight);
+      final Location candidate = candidate(origin, distance);
       if (!CompatibilityCapabilities.isInsideWorldBorder(candidate)) continue;
-      if (!isSafe(candidate)) continue;
+      if (!isSafe(player, origin, candidate)) continue;
 
       chosen = candidate;
       break;
@@ -220,18 +222,23 @@ public class ModuleChorusFruit extends OCMModule {
       return;
     }
 
+    chosen.setYaw(toLocation.getYaw());
+    chosen.setPitch(toLocation.getPitch());
     e.setTo(chosen);
     debug("Chorus teleport redirected to safe location " + chosen, player);
   }
 
-  private Location candidate(Location origin, double distance, int maxHeight) {
-    ThreadLocalRandom rng = ThreadLocalRandom.current();
-    double x = origin.getX() + (rng.nextDouble() - 0.5D) * 2 * distance;
+  private Location candidate(Location origin, double distance) {
+    final World world = origin.getWorld();
+    final double radius = Math.floor(distance);
+    double x = origin.getX() + (random.getAsDouble() - 0.5D) * 2 * distance;
     double y =
         MathsHelper.clamp(
-            origin.getY() + rng.nextInt(Math.max(1, (int) Math.ceil(distance))), 0, maxHeight - 1);
-    double z = origin.getZ() + (rng.nextDouble() - 0.5D) * 2 * distance;
-    return new Location(origin.getWorld(), x, y, z);
+            origin.getY() + Math.floor(random.getAsDouble() * (2 * radius + 1)) - radius,
+            minimumHeight.apply(world, null),
+            world.getMaxHeight() - 1);
+    double z = origin.getZ() + (random.getAsDouble() - 0.5D) * 2 * distance;
+    return new Location(world, x, y, z);
   }
 
   @EventHandler(priority = EventPriority.MONITOR)
@@ -430,12 +437,14 @@ public class ModuleChorusFruit extends OCMModule {
       // Folia may omit the event for teleportAsync. Ask protection listeners before moving
       // and use the exact destination they approve, including any redirect.
       final Location source = player.getLocation();
+      final Location requested = destination.clone();
+      if (customLanding) {
+        requested.setYaw(source.getYaw());
+        requested.setPitch(source.getPitch());
+      }
       final PlayerTeleportEvent decision =
           new PlayerTeleportEvent(
-              player,
-              source.clone(),
-              destination.clone(),
-              PlayerTeleportEvent.TeleportCause.CHORUS_FRUIT);
+              player, source.clone(), requested, PlayerTeleportEvent.TeleportCause.CHORUS_FRUIT);
       Bukkit.getPluginManager().callEvent(decision);
       if (decision.isCancelled() || decision.getTo() == null || !canCommit()) {
         discard();
@@ -572,6 +581,8 @@ public class ModuleChorusFruit extends OCMModule {
   }
 
   private static final class Landing {
+    private static volatile boolean fluidDataAvailable = true;
+
     static boolean chunksAvailable(World world, BoundingBox bounds, boolean requireOwner) {
       // The collision query also visits neighbouring blocks and nearby hard-colliding entities.
       final int minX = (NumberConversions.floor(bounds.getMinX()) - 2) >> 4;
@@ -580,17 +591,12 @@ public class ModuleChorusFruit extends OCMModule {
       final int maxZ = (NumberConversions.floor(bounds.getMaxZ()) + 2) >> 4;
       if (requireOwner && !Bukkit.isOwnedByCurrentRegion(world, minX, minZ, maxX, maxZ))
         return false;
-      for (int x = minX; x <= maxX; ++x) {
-        for (int z = minZ; z <= maxZ; ++z) {
-          if (!world.isChunkLoaded(x, z)) return false;
-        }
-      }
-      return true;
+      return chunksLoaded(world, minX, maxX, minZ, maxZ);
     }
 
     static boolean canStand(Location target, BoundingBox bounds) {
       final World world = target.getWorld();
-      if (!chunksAvailable(world, bounds, true)
+      if (!chunksAvailable(world, bounds, RegionTasks.isFolia())
           || bounds.getMinY() <= world.getMinHeight()
           || bounds.getMaxY() > world.getMaxHeight()
           || world.hasCollisionsIn(bounds)
@@ -601,11 +607,24 @@ public class ModuleChorusFruit extends OCMModule {
       for (int x = NumberConversions.floor(bounds.getMinX()); x < bounds.getMaxX(); ++x) {
         for (int y = NumberConversions.floor(bounds.getMinY()); y < bounds.getMaxY(); ++y) {
           for (int z = NumberConversions.floor(bounds.getMinZ()); z < bounds.getMaxZ(); ++z) {
-            if (world.getFluidData(x, y, z).getFluidType() != Fluid.EMPTY) return false;
+            if (!isDry(world, x, y, z)) return false;
           }
         }
       }
       return true;
+    }
+
+    private static boolean isDry(World world, int x, int y, int z) {
+      if (fluidDataAvailable) {
+        try {
+          return world.getFluidData(x, y, z).getFluidType() == Fluid.EMPTY;
+        } catch (NoSuchMethodError | NoClassDefFoundError absent) {
+          if (RegionTasks.isFolia()) throw absent;
+          fluidDataAvailable = false;
+        }
+      }
+      // These Paper builds can check shapes but cannot expose fluids inside other blocks.
+      return world.getType(x, y, z).isAir();
     }
   }
 
@@ -654,16 +673,60 @@ public class ModuleChorusFruit extends OCMModule {
     return module().getDouble("max-teleportation-distance");
   }
 
-  private boolean isSafe(Location location) {
-    Block feet = location.getBlock();
-    Block head = feet.getRelative(BlockFace.UP);
-    Block below = feet.getRelative(BlockFace.DOWN);
+  private static boolean isSafe(Player player, Location origin, Location target) {
+    if (paperCollisionAvailable) {
+      try {
+        final BoundingBox bounds =
+            player
+                .getBoundingBox()
+                .shift(
+                    target.getX() - origin.getX(),
+                    target.getY() - origin.getY(),
+                    target.getZ() - origin.getZ());
+        return Landing.canStand(target, bounds);
+      } catch (NoSuchMethodError | NoClassDefFoundError absent) {
+        paperCollisionAvailable = false;
+      }
+    }
+    return legacyCanStand(target);
+  }
 
-    boolean feetPassable = CompatibilityCapabilities.isBlockPassable(feet);
-    boolean headPassable = CompatibilityCapabilities.isBlockPassable(head);
+  private static boolean legacyCanStand(Location target) {
+    // Use the native standing dimensions and reject shapes we cannot inspect around the feet.
+    final double halfWidth = 0.6F / 2.0;
+    final double height = 1.8F;
+    final int minX = NumberConversions.floor(target.getX() - halfWidth);
+    final int maxX = NumberConversions.ceil(target.getX() + halfWidth) - 1;
+    final int minZ = NumberConversions.floor(target.getZ() - halfWidth);
+    final int maxZ = NumberConversions.ceil(target.getZ() + halfWidth) - 1;
+    final int feetY = target.getBlockY();
+    final int topY = NumberConversions.ceil(target.getY() + height);
+    final World world = target.getWorld();
+    if (feetY <= minimumHeight.apply(world, null)
+        || topY > world.getMaxHeight()
+        || !chunksLoaded(world, minX >> 4, maxX >> 4, minZ >> 4, maxZ >> 4)
+        || !world
+            .getBlockAt(target.getBlockX(), feetY - 1, target.getBlockZ())
+            .getType()
+            .isOccluding()) return false;
+    for (int x = minX; x <= maxX; ++x) {
+      for (int z = minZ; z <= maxZ; ++z) {
+        final Block surface = world.getBlockAt(x, feetY - 1, z);
+        if (!surface.isEmpty() && !surface.getType().isOccluding()) return false;
+        for (int y = feetY; y < topY; ++y) {
+          if (!world.getBlockAt(x, y, z).isEmpty()) return false;
+        }
+      }
+    }
+    return true;
+  }
 
-    if (!feetPassable || !headPassable) return false;
-    if (!below.getType().isSolid()) return false;
+  private static boolean chunksLoaded(World world, int minX, int maxX, int minZ, int maxZ) {
+    for (int x = minX; x <= maxX; ++x) {
+      for (int z = minZ; z <= maxZ; ++z) {
+        if (!world.isChunkLoaded(x, z)) return false;
+      }
+    }
     return true;
   }
 }

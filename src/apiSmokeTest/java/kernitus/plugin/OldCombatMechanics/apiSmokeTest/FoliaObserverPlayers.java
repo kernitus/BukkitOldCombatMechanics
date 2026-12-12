@@ -861,7 +861,7 @@ final class FoliaObserverPlayers implements Listener {
                     player,
                     candidate,
                     p ->
-                        walkOneStep(p)
+                        walkAndTurn(p)
                             .thenCompose(
                                 moved ->
                                     once(p, () -> FoliaObserverChorusFixtures.armFallImpulse(p))),
@@ -1117,6 +1117,9 @@ final class FoliaObserverPlayers implements Listener {
                         p.getLocation().distanceSquared(expectedDestination) < 0.0001,
                         "Unexpected final location after chorus decision " + decision);
                     if (decision == ChorusDecision.ALLOW) {
+                      require(
+                          sameFacing(p.getLocation(), expectedDestination),
+                          "The final chorus teleport discarded the approved facing direction");
                       requireChorusFallDistance(player, 0.0f);
                       require(
                           !FoliaObserverChorusFixtures.hasFallImpulse(player),
@@ -1158,7 +1161,14 @@ final class FoliaObserverPlayers implements Listener {
   }
 
   private static Location redirectedChorusDestination(Location candidate) {
-    return candidate.clone().add(0.5, 0, 0.5);
+    final Location redirected = candidate.clone().add(0.5, 0, 0.5);
+    redirected.setYaw(-30);
+    redirected.setPitch(15);
+    return redirected;
+  }
+
+  private static boolean sameFacing(Location first, Location second) {
+    return first.getYaw() == second.getYaw() && first.getPitch() == second.getPitch();
   }
 
   private final class ChorusProbe implements Listener {
@@ -1180,6 +1190,7 @@ final class FoliaObserverPlayers implements Listener {
         new CompletableFuture<>();
     private volatile PlayerTeleportEvent originalEvent;
     private volatile Location departureEffect;
+    private volatile boolean preservedFacing;
     private PlayerTeleportEvent syntheticEvent;
     private PlayerTeleportEvent probeDuringConsumption;
 
@@ -1269,11 +1280,16 @@ final class FoliaObserverPlayers implements Listener {
       if (event == syntheticEvent
           || event.getPlayer() != player
           || event.getCause() != PlayerTeleportEvent.TeleportCause.CHORUS_FRUIT) return;
-      if (candidate.equals(event.getTo())) {
+      final Location to = event.getTo();
+      if (to != null
+          && to.getWorld() == candidate.getWorld()
+          && to.distanceSquared(candidate) == 0) {
         destinationDecisions.incrementAndGet();
         if (decision == ChorusDecision.VETO_DESTINATION) event.setCancelled(true);
-        else if (decision == ChorusDecision.ALLOW)
+        else if (decision == ChorusDecision.ALLOW) {
+          preservedFacing = sameFacing(event.getFrom(), to);
           event.setTo(redirectedChorusDestination(candidate));
+        }
       } else {
         originalEvent = event;
         if (decision == ChorusDecision.VETO_ORIGINAL) event.setCancelled(true);
@@ -1391,9 +1407,12 @@ final class FoliaObserverPlayers implements Listener {
       require(
           !unloadedCandidateIsLoaded() && unexpectedChunkLoads.get() == 0,
           "Chorus search loaded an unloaded candidate chunk");
-      if (allowed)
+      if (allowed) {
+        require(
+            preservedFacing, "The chorus destination discarded the facing direction at approval");
         require(
             samples.get() == 4, "Chorus did not skip unloaded, wall and waterlogged candidates");
+      }
     }
 
     void close() {
@@ -1408,7 +1427,7 @@ final class FoliaObserverPlayers implements Listener {
     return 127 + Math.min(127, Math.max(-127, destination - source));
   }
 
-  private CompletableFuture<Void> walkOneStep(Player player) {
+  private CompletableFuture<Void> walkAndTurn(Player player) {
     return await(
         player,
         p -> {
@@ -1421,17 +1440,35 @@ final class FoliaObserverPlayers implements Listener {
             // The real client must acknowledge the original chorus cancellation's correction.
             if (outstanding.get(connection) != null) return false;
             final Location step = p.getLocation().add(0.1, 0, 0);
+            step.setYaw(75);
+            step.setPitch(-25);
             final Class<?> move =
                 Class.forName("net.minecraft.network.protocol.game.ServerboundMovePlayerPacket");
             final Object packet =
-                Class.forName(move.getName() + "$Pos")
+                Class.forName(move.getName() + "$PosRot")
                     .getConstructor(
-                        double.class, double.class, double.class, boolean.class, boolean.class)
-                    .newInstance(step.getX(), step.getY(), step.getZ(), false, false);
+                        double.class,
+                        double.class,
+                        double.class,
+                        float.class,
+                        float.class,
+                        boolean.class,
+                        boolean.class)
+                    .newInstance(
+                        step.getX(),
+                        step.getY(),
+                        step.getZ(),
+                        step.getYaw(),
+                        step.getPitch(),
+                        false,
+                        false);
             connection.getClass().getMethod("handleMovePlayer", move).invoke(connection, packet);
             require(
                 p.getLocation().distanceSquared(step) < 0.0001,
                 "The native walking packet did not move the player");
+            require(
+                sameFacing(p.getLocation(), step),
+                "The native walking packet did not turn the player");
             return true;
           } catch (ReflectiveOperationException failure) {
             throw new IllegalStateException("Cannot drive a native player movement step", failure);
