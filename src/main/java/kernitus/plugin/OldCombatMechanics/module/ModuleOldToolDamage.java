@@ -228,7 +228,7 @@ public class ModuleOldToolDamage extends OCMModule {
         .collect(Collectors.toList());
   }
 
-  private void applyTooltip(Player player, ItemStack item) {
+  void applyTooltip(Player player, ItemStack item) {
     if (item == null || item.getType() == Material.AIR) return;
     if (!isWeapon(item.getType())) {
       stripTooltip(item);

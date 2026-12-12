@@ -322,8 +322,10 @@ public class OCMMain extends JavaPlugin {
     ModuleLoader.addModule(new ModesetListener(this));
 
     // Module listeners
-    ModuleLoader.addModule(new ModuleAttackCooldown(this));
-    ModuleLoader.addModule(new ModuleAttackRange(this));
+    final ModuleAttackCooldown attackCooldown = new ModuleAttackCooldown(this);
+    final ModuleAttackRange attackRange = new ModuleAttackRange(this);
+    ModuleLoader.addModule(attackCooldown);
+    ModuleLoader.addModule(attackRange);
 
     // If below 1.16, we need to keep track of player attack cooldown ourselves
     if (Reflector.getMethod(HumanEntity.class, "getAttackCooldown", 0) == null) {
@@ -333,7 +335,8 @@ public class OCMMain extends JavaPlugin {
     // Listeners registered later with same priority are called later
 
     // These four listen to OCMEntityDamageByEntityEvent:
-    ModuleLoader.addModule(new ModuleOldToolDamage(this));
+    final ModuleOldToolDamage toolDamage = new ModuleOldToolDamage(this);
+    ModuleLoader.addModule(toolDamage);
     ModuleLoader.addModule(new ModuleSwordSweep(this));
     ModuleLoader.addModule(new ModuleOldPotionEffects(this));
     ModuleLoader.addModule(new ModuleOldCriticalHits(this));
@@ -362,7 +365,7 @@ public class OCMMain extends JavaPlugin {
     ModuleLoader.addModule(new ModulePlayerRegen(this));
 
     ModuleLoader.addModule(new ModuleDisableCrafting(this));
-    ModuleLoader.addModule(new ModuleDisableOffHand(this));
+    ModuleLoader.addModule(new ModuleDisableOffHand(this, attackCooldown, attackRange, toolDamage));
     ModuleLoader.addModule(new ModuleOldBrewingStand(this));
     ModuleLoader.addModule(new ModuleProjectileKnockback(this));
     ModuleLoader.addModule(new ModuleDisableEnderpearlCooldown(this));

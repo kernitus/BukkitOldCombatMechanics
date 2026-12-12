@@ -6,25 +6,42 @@
 
 package kernitus.plugin.OldCombatMechanics
 
+import com.cryptomorin.xseries.XAttribute
 import io.kotest.common.ExperimentalKotest
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.core.test.Enabled
 import io.kotest.matchers.shouldBe
+import kernitus.plugin.OldCombatMechanics.api.OldCombatMechanicsAPI
+import kernitus.plugin.OldCombatMechanics.module.ModuleAttackRange
 import kernitus.plugin.OldCombatMechanics.module.ModuleDisableOffHand
+import kernitus.plugin.OldCombatMechanics.module.ModuleSwordBlocking
 import kernitus.plugin.OldCombatMechanics.utilities.Config
+import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.getPlayerData
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.setPlayerData
 import org.bukkit.Bukkit
+import org.bukkit.ChatColor
 import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.block.BlockFace
+import org.bukkit.entity.Item
 import org.bukkit.entity.Player
+import org.bukkit.event.EventHandler
+import org.bukkit.event.HandlerList
+import org.bukkit.event.Listener
+import org.bukkit.event.block.Action
+import org.bukkit.event.entity.ItemSpawnEvent
 import org.bukkit.event.inventory.ClickType
 import org.bukkit.event.inventory.InventoryAction
 import org.bukkit.event.inventory.InventoryClickEvent
 import org.bukkit.event.inventory.InventoryDragEvent
 import org.bukkit.event.inventory.InventoryType
+import org.bukkit.event.player.PlayerInteractEvent
+import org.bukkit.event.player.PlayerItemHeldEvent
+import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerSwapHandItemsEvent
+import org.bukkit.inventory.EquipmentSlot
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.java.JavaPlugin
 import java.util.concurrent.Callable
@@ -47,6 +64,15 @@ class DisableOffhandIntegrationTest :
                 "disable-offhand.whitelist",
                 "disable-offhand.items",
                 "disable-offhand.denied-message",
+                "disable-attack-cooldown.generic-attack-speed",
+                "disable-attack-cooldown.held-item-attack-speeds.DIAMOND_SWORD",
+                "attack-range.max-range",
+                "old-tool-damage.tooltip.enabled",
+                "old-tool-damage.tooltip.native-attribute",
+                "old-tool-damage.tooltip.prefix",
+                "sword-blocking.paper-animation",
+                "sword-blocking.use-permission",
+                "sword-blocking.restoreDelay",
             )
         var savedConfig = emptyMap<String, Any?>()
 
@@ -124,7 +150,7 @@ class DisableOffhandIntegrationTest :
             ocm.config.set("disabled_modules", ocm.config.getStringList("disabled_modules") - "disable-offhand")
             ocm.config.set(
                 "always_enabled_modules",
-                ocm.config.getStringList("always_enabled_modules") + "disable-offhand",
+                (ocm.config.getStringList("always_enabled_modules") + "disable-offhand").distinct(),
             )
             ocm.config.set("disable-offhand.whitelist", whitelist)
             ocm.config.set("disable-offhand.items", items)
@@ -311,6 +337,192 @@ class DisableOffhandIntegrationTest :
 
                 player.inventory.itemInOffHand.type shouldBe offhand.type
                 player.inventory.itemInOffHand.amount shouldBe offhand.amount
+            }
+        }
+
+        test("reload returns only the portion of a blocked offhand stack that fits") {
+            runSync {
+                configure(false, emptyList())
+                val inventory = player.inventory
+                val item = ItemStack(Material.GOLDEN_APPLE, 8)
+                inventory.setItemInOffHand(item)
+                for (slot in 0..35) inventory.setItem(slot, ItemStack(Material.STONE, 64))
+                inventory.setItem(35, ItemStack(Material.GOLDEN_APPLE, 63))
+                val spawned = mutableListOf<Item>()
+                val observer =
+                    object : Listener {
+                        @EventHandler
+                        fun onItemSpawn(event: ItemSpawnEvent) {
+                            if (event.entity.itemStack.type == item.type) spawned.add(event.entity)
+                        }
+                    }
+                Bukkit.getPluginManager().registerEvents(observer, testPlugin)
+                try {
+                    configure(false)
+                    inventory.itemInOffHand.type shouldBe Material.AIR
+                    inventory.getItem(35) shouldBe ItemStack(Material.GOLDEN_APPLE, 64)
+                    spawned.single().itemStack shouldBe ItemStack(Material.GOLDEN_APPLE, 7)
+                } finally {
+                    HandlerList.unregisterAll(observer)
+                    spawned.forEach { it.remove() }
+                }
+            }
+        }
+
+        test("joining with the same stored modeset returns a blocked offhand shield") {
+            runSync {
+                configure(false, listOf("SHIELD"))
+                setModeset(player, "new")
+                val inventory = player.inventory
+                inventory.clear()
+                inventory.setItemInOffHand(ItemStack(Material.SHIELD))
+
+                Bukkit.getPluginManager().callEvent(PlayerJoinEvent(player, ""))
+
+                getPlayerData(player.uniqueId).getModesetForWorld(player.world.uid) shouldBe "new"
+                inventory.itemInOffHand.type shouldBe Material.AIR
+                inventory.getItem(0) shouldBe ItemStack(Material.SHIELD)
+            }
+        }
+
+        for (onJoin in listOf(true, false)) {
+            val trigger = if (onJoin) "join" else "reload"
+            test("an offhand sword returned to the selected slot gets its configured attack mechanics on $trigger") {
+                runSync {
+                    val blocked = listOf("DIAMOND_SWORD")
+                    ocm.config.set("disable-attack-cooldown.generic-attack-speed", 12.0)
+                    ocm.config.set("disable-attack-cooldown.held-item-attack-speeds.DIAMOND_SWORD", 7.0)
+                    ocm.config.set("attack-range.max-range", 6.0)
+                    ocm.config.set("old-tool-damage.tooltip.enabled", true)
+                    ocm.config.set("old-tool-damage.tooltip.native-attribute", false)
+                    ocm.config.set("old-tool-damage.tooltip.prefix", "OCM Damage:")
+                    configure(false, if (onJoin) blocked else emptyList())
+                    setModeset(player, "new")
+                    val inventory = player.inventory
+                    inventory.clear()
+                    inventory.heldItemSlot = 0
+                    val api = checkNotNull(Bukkit.getServicesManager().load(OldCombatMechanicsAPI::class.java))
+                    val rangeAvailable = ModuleAttackRange.isAttackRangeApiAvailable()
+                    val speed = checkNotNull(player.getAttribute(checkNotNull(XAttribute.ATTACK_SPEED.get())))
+                    try {
+                        api.forceEnableModuleForPlayer(player, "disable-attack-cooldown")
+                        if (rangeAvailable) api.forceEnableModuleForPlayer(player, "attack-range")
+                        api.forceEnableModuleForPlayer(player, "old-tool-damage")
+                        speed.baseValue shouldBe 12.0
+                        inventory.setItemInOffHand(ItemStack(Material.DIAMOND_SWORD))
+
+                        if (onJoin) {
+                            Bukkit.getPluginManager().callEvent(PlayerJoinEvent(player, ""))
+                        } else {
+                            configure(false, blocked)
+                        }
+
+                        inventory.itemInOffHand.type shouldBe Material.AIR
+                        inventory.itemInMainHand.type shouldBe Material.DIAMOND_SWORD
+                        speed.baseValue shouldBe 7.0
+                        val held = inventory.itemInMainHand
+                        if (rangeAvailable) {
+                            AttackRangeOwnershipChecks.assertRange(held, 6.0f)
+                        }
+                        val lore = held.itemMeta?.lore.orEmpty()
+                        lore.any { ChatColor.stripColor(it)?.startsWith("OCM Damage: ") == true } shouldBe true
+                    } finally {
+                        api.clearModuleOverrideForPlayer(player, "disable-attack-cooldown")
+                        if (rangeAvailable) api.clearModuleOverrideForPlayer(player, "attack-range")
+                        api.clearModuleOverrideForPlayer(player, "old-tool-damage")
+                    }
+                }
+            }
+        }
+
+        test("reload keeps a temporary sword shield and returns its blocked displaced item") {
+            runSync {
+                configure(false, listOf("SHIELD"))
+                ocm.config.set("sword-blocking.paper-animation", false)
+                ocm.config.set("sword-blocking.use-permission", false)
+                ocm.saveConfig()
+                Config.reload()
+                val api = checkNotNull(Bukkit.getServicesManager().load(OldCombatMechanicsAPI::class.java))
+                api.forceEnableModuleForPlayer(player, "sword-blocking")
+                val inventory = player.inventory
+                inventory.clear()
+                val apple = ItemStack(Material.GOLDEN_APPLE)
+                val sword = ItemStack(Material.DIAMOND_SWORD)
+                inventory.setItemInMainHand(sword)
+                inventory.setItemInOffHand(apple)
+                try {
+                    Bukkit.getPluginManager().callEvent(
+                        PlayerInteractEvent(
+                            player,
+                            Action.RIGHT_CLICK_AIR,
+                            sword,
+                            null,
+                            BlockFace.SELF,
+                            EquipmentSlot.HAND,
+                        ),
+                    )
+                    val shield = inventory.itemInOffHand.clone()
+                    shield.type shouldBe Material.SHIELD
+
+                    configure(false, listOf("SHIELD", "GOLDEN_APPLE"))
+
+                    inventory.itemInOffHand shouldBe shield
+                    inventory.getItem(1) shouldBe apple
+                } finally {
+                    Bukkit.getPluginManager().callEvent(PlayerItemHeldEvent(player, 0, 1))
+                    api.clearModuleOverrideForPlayer(player, "sword-blocking")
+                }
+                inventory.itemInOffHand.type shouldBe Material.AIR
+                inventory.getItem(1) shouldBe apple
+            }
+        }
+
+        for (timer in listOf(false, true)) {
+            val trigger = if (timer) "the restore timer" else "a hotbar change"
+            test("a foreign offhand item survives $trigger during legacy sword blocking") {
+                runSync {
+                    ocm.config.set("sword-blocking.paper-animation", false)
+                    ocm.config.set("sword-blocking.use-permission", false)
+                    ocm.config.set("sword-blocking.restoreDelay", 1)
+                    configure(false, emptyList())
+                    val api = checkNotNull(Bukkit.getServicesManager().load(OldCombatMechanicsAPI::class.java))
+                    api.forceEnableModuleForPlayer(player, "sword-blocking")
+                    val inventory = player.inventory
+                    inventory.heldItemSlot = 0
+                    val sword = ItemStack(Material.DIAMOND_SWORD)
+                    inventory.setItemInMainHand(sword)
+                    inventory.setItemInOffHand(ItemStack(Material.GOLDEN_APPLE))
+                    try {
+                        Bukkit.getPluginManager().callEvent(
+                            PlayerInteractEvent(
+                                player,
+                                Action.RIGHT_CLICK_AIR,
+                                sword,
+                                null,
+                                BlockFace.SELF,
+                                EquipmentSlot.HAND,
+                            ),
+                        )
+                        inventory.itemInOffHand.type shouldBe Material.SHIELD
+                        val replacement = ItemStack(Material.GOLD_INGOT)
+                        inventory.setItemInOffHand(replacement)
+
+                        if (timer) {
+                            val blocking = ModuleSwordBlocking.getInstance()
+                            val field = Reflector.getField(blocking.javaClass, "legacyTask")
+                            // Execute the queued task on the server thread before a scheduler tick can run it.
+                            (field.get(blocking) as Runnable).run()
+                            field.get(blocking) shouldBe null
+                        } else {
+                            Bukkit.getPluginManager().callEvent(PlayerItemHeldEvent(player, 0, 1))
+                        }
+
+                        inventory.itemInOffHand shouldBe replacement
+                    } finally {
+                        Bukkit.getPluginManager().callEvent(PlayerItemHeldEvent(player, 0, 1))
+                        api.clearModuleOverrideForPlayer(player, "sword-blocking")
+                    }
+                }
             }
         }
     })

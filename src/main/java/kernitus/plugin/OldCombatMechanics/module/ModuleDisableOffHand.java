@@ -7,11 +7,13 @@ package kernitus.plugin.OldCombatMechanics.module;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.ConfigUtils;
 import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
+import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import org.bukkit.Material;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.HumanEntity;
@@ -25,6 +27,7 @@ import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
@@ -34,21 +37,36 @@ import org.bukkit.inventory.PlayerInventory;
 public class ModuleDisableOffHand extends OCMModule {
 
   private static final int OFFHAND_SLOT = 40;
+  private final ModuleAttackCooldown attackCooldown;
+  private final ModuleAttackRange attackRange;
+  private final ModuleOldToolDamage toolDamage;
   private volatile Predicate<Material> allowed;
   private volatile String deniedMessage;
 
-  public ModuleDisableOffHand(OCMMain plugin) {
+  public ModuleDisableOffHand(
+      OCMMain plugin,
+      ModuleAttackCooldown attackCooldown,
+      ModuleAttackRange attackRange,
+      ModuleOldToolDamage toolDamage) {
     super(plugin, "disable-offhand");
-    reload();
+    this.attackCooldown = attackCooldown;
+    this.attackRange = attackRange;
+    this.toolDamage = toolDamage;
+    readConfig();
   }
 
   @Override
   public void reload() {
+    readConfig();
+    if (needsListener()) RegionTasks.forEachPlayer(plugin, this::onModesetChange);
+  }
+
+  private void readConfig() {
     final BlockType blockType =
         module().getBoolean("whitelist") ? BlockType.WHITELIST : BlockType.BLACKLIST;
     final List<Material> materials = ConfigUtils.loadMaterialList(module(), "items");
     allowed = material -> blockType.isAllowed(materials, material);
-    deniedMessage = module().getString("denied-message");
+    deniedMessage = module().getString("denied-message", "");
   }
 
   private void sendDeniedMessage(CommandSender sender) {
@@ -140,6 +158,11 @@ public class ModuleDisableOffHand extends OCMModule {
     onModesetChange(e.getPlayer());
   }
 
+  @EventHandler(priority = EventPriority.HIGHEST)
+  public void onJoin(PlayerJoinEvent e) {
+    onModesetChange(e.getPlayer());
+  }
+
   @Override
   public void onModesetChange(Player player) {
     if (!isEnabled(player)) return;
@@ -147,12 +170,33 @@ public class ModuleDisableOffHand extends OCMModule {
     final PlayerInventory inventory = player.getInventory();
     final ItemStack offHandItem = inventory.getItemInOffHand();
 
+    final ModuleSwordBlocking swordBlocking = ModuleSwordBlocking.getInstance();
+    if (offHandItem != null
+        && offHandItem.getType() == Material.SHIELD
+        && swordBlocking != null
+        && swordBlocking.reconcileStoredOffhand(
+            player, this::isItemBlocked, item -> returnToInventory(player, item))) return;
+
     if (isItemBlocked(offHandItem)) {
-      sendDeniedMessage(player);
       inventory.setItemInOffHand(new ItemStack(Material.AIR));
-      if (!inventory.addItem(offHandItem).isEmpty())
-        player.getWorld().dropItemNaturally(player.getLocation(), offHandItem);
+      returnToInventory(player, offHandItem);
     }
+  }
+
+  private void returnToInventory(Player player, ItemStack item) {
+    final PlayerInventory inventory = player.getInventory();
+    final Material previousHeldItem = inventory.getItemInMainHand().getType();
+    final Map<Integer, ItemStack> leftovers = inventory.addItem(item);
+    // Bukkit inserts items without a held-item event, including when it fills the selected slot.
+    if (inventory.getItemInMainHand().getType() != previousHeldItem) {
+      attackCooldown.onModesetChange(player);
+      attackRange.applyToHeld(player);
+      toolDamage.applyTooltip(player, inventory.getItemInMainHand());
+    }
+    for (ItemStack leftover : leftovers.values()) {
+      player.getWorld().dropItemNaturally(player.getLocation(), leftover);
+    }
+    sendDeniedMessage(player);
   }
 
   private boolean isItemBlocked(ItemStack item) {

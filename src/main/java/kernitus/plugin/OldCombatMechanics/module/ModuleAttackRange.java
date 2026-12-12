@@ -147,7 +147,7 @@ public class ModuleAttackRange extends OCMModule implements Listener {
     applyToHeld(player);
   }
 
-  private void applyToHeld(Player player) {
+  void applyToHeld(Player player) {
     if (!supported) return;
     ItemStack item = player.getInventory().getItemInMainHand();
     if (item == null || item.getType() == Material.AIR) return;
