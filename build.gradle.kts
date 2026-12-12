@@ -27,7 +27,7 @@ val paperVersions: List<String> =
 
 plugins {
     `java-library`
-    kotlin("jvm") version "2.4.21"
+    kotlin("jvm") version "2.5.0"
     id("com.diffplug.spotless") version "8.12.0"
     id("com.gradleup.shadow") version "9.6.1"
     id("xyz.jpenilla.run-paper") version "3.1.0"
