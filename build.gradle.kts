@@ -17,6 +17,7 @@ import java.io.Closeable
 import java.io.Serializable
 import java.net.URI
 import java.nio.file.Files
+import java.nio.file.Path
 import java.security.MessageDigest
 import java.time.Duration
 
@@ -385,9 +386,9 @@ val integrationTestVersions: List<String> =
 val integrationTestJavaVersionLegacy =
     (findProperty("integrationTestJavaVersionLegacy") as String?)?.toInt() ?: 17
 val integrationTestJavaVersionLegacyPre13 =
-    (findProperty("integrationTestJavaVersionLegacyPre13") as String?)?.toInt() ?: 8
+    (findProperty("integrationTestJavaVersionLegacyPre13") as String?)?.toInt()
 val integrationTestJavaVersionLegacy16 =
-    (findProperty("integrationTestJavaVersionLegacy16") as String?)?.toInt() ?: 11
+    (findProperty("integrationTestJavaVersionLegacy16") as String?)?.toInt()
 val integrationTestJavaVersionModern =
     (findProperty("integrationTestJavaVersionModern") as String?)?.toInt() ?: 25
 val apiSmokeTestMinecraftVersion =
@@ -406,6 +407,11 @@ fun needsLegacyVanillaJar(version: String): Boolean {
     return major == 1 && minor <= 12
 }
 
+fun usesLegacyPaperclip(version: String): Boolean {
+    val (major, minor, _) = parseMinecraftVersion(version)
+    return major == 1 && minor <= 16
+}
+
 fun requiresModernJava(version: String): Boolean {
     val (major, minor, patch) = parseMinecraftVersion(version)
     if (major > 1) return true
@@ -413,11 +419,13 @@ fun requiresModernJava(version: String): Boolean {
     return minor == 20 && patch >= 5
 }
 
-fun requiredJavaVersion(version: String): Int {
-    if (needsLegacyVanillaJar(version)) return integrationTestJavaVersionLegacyPre13
+fun requiredJavaVersion(
+    version: String,
+    kotest: Boolean = false,
+): Int {
+    if (needsLegacyVanillaJar(version)) return integrationTestJavaVersionLegacyPre13 ?: if (kotest) 17 else 8
     if (requiresModernJava(version)) return integrationTestJavaVersionModern
-    val (_, minor, _) = parseMinecraftVersion(version)
-    if (minor <= 16) return integrationTestJavaVersionLegacy16
+    if (usesLegacyPaperclip(version)) return integrationTestJavaVersionLegacy16 ?: if (kotest) 17 else 11
     return integrationTestJavaVersionLegacy
 }
 
@@ -614,8 +622,14 @@ tasks.withType<RunServer>().configureEach {
     notCompatibleWithConfigurationCache("run-paper tasks access Project at execution time.")
 }
 
+// Patch using the same download service as the server tasks without touching their plugins.
+abstract class PrepareLegacyPaper : RunServer() {
+    override fun preExec(workingDir: Path) = Unit
+}
+
 val integrationTestMatrixTasks = mutableListOf<TaskProvider<Task>>()
-var previousMatrixTask: TaskProvider<Task>? = null
+val integrationTestResultChecks = mutableListOf<TaskProvider<Task>>()
+val integrationTestServerJar = providers.gradleProperty("integrationTestServerJar").map { file(it) }
 
 val kotestSpecFilterProvider = providers.systemProperty("kotest.filter.specs")
 val kotestTestFilterProvider = providers.systemProperty("kotest.filter.tests")
@@ -629,8 +643,16 @@ for (version in integrationTestVersions) {
     val countsFile = runDir.resolve("plugins/OldCombatMechanicsTest/test-counts.txt")
     val failuresFile = runDir.resolve("plugins/OldCombatMechanicsTest/test-failures.txt")
     val vanillaCacheFile = runDir.resolve("cache/mojang_$version.jar")
+    val patchedPaperJar = runDir.resolve("cache/patched_$version.jar")
     val logFile = layout.buildDirectory.file("integration-test-logs/$suffix.log")
     val datapackSourceDir = layout.projectDirectory.dir("src/integrationTest/datapacks")
+    val priorChecks = integrationTestResultChecks.toList()
+    val kotestLauncher =
+        javaToolchains.launcherFor {
+            val javaVersion = requiredJavaVersion(version, kotest = true)
+            require(javaVersion >= 17) { "The Paper $version Kotest suite requires Java 17 or newer." }
+            languageVersion.set(JavaLanguageVersion.of(javaVersion))
+        }
 
     val writePropsTask =
         tasks.register<WriteProperties>("writeProperties$suffix") {
@@ -641,7 +663,7 @@ for (version in integrationTestVersions) {
         }
 
     val downloadVanillaTask =
-        if (needsLegacyVanillaJar(version)) {
+        if (usesLegacyPaperclip(version) && !integrationTestServerJar.isPresent) {
             tasks.register("downloadVanilla$suffix") {
                 outputs.file(vanillaCacheFile)
                 notCompatibleWithConfigurationCache("Downloads vanilla server jar for legacy Paper versions.")
@@ -694,15 +716,37 @@ for (version in integrationTestVersions) {
             null
         }
 
+    val prepareLegacyPaperTask =
+        downloadVanillaTask?.let {
+            tasks.register<PrepareLegacyPaper>("prepareLegacyPaper$suffix") {
+                dependsOn(it)
+                runDirectory.set(runDir)
+                minecraftVersion(version)
+                displayName.set("Paper $version patcher")
+                systemProperty("paperclip.patchonly", true)
+                javaLauncher.set(kotestLauncher)
+                doLast {
+                    if (!patchedPaperJar.isFile) {
+                        throw GradleException("Paper $version did not create $patchedPaperJar.")
+                    }
+                }
+            }
+        }
+
     val runServerTask =
         tasks.register<RunServer>("runServer$suffix") {
             dependsOn(writePropsTask)
-            downloadVanillaTask?.let { dependsOn(it) }
+            // These servers share the default port. Order only runs already in the task graph.
+            mustRunAfter(priorChecks)
             runDirectory.set(runDir)
             minecraftVersion(version)
-            providers.gradleProperty("integrationTestServerJar").orNull?.let {
-                serverJar(layout.projectDirectory.file(it).asFile)
+            if (prepareLegacyPaperTask != null) {
+                dependsOn(prepareLegacyPaperTask)
+                serverJar(patchedPaperJar)
+            } else {
+                integrationTestServerJar.orNull?.let { serverJar(it) }
             }
+            if (usesLegacyPaperclip(version)) ignoreUnsupportedJvm()
             jvmArgs("-Dcom.mojang.eula.agree=true")
             kotestSpecFilterProvider.orNull?.takeIf { it.isNotBlank() }?.let {
                 jvmArgs("-Dkotest.filter.specs=$it")
@@ -714,11 +758,7 @@ for (version in integrationTestVersions) {
                 // Skip the legacy Paper "outdated build" startup sleep.
                 jvmArgs("-DIReallyKnowWhatIAmDoingISwear=true")
             }
-            javaLauncher.set(
-                javaToolchains.launcherFor {
-                    languageVersion.set(JavaLanguageVersion.of(requiredJavaVersion(version)))
-                },
-            )
+            javaLauncher.set(kotestLauncher)
 
             pluginJars.from(shadowJarTask.flatMap { it.archiveFile })
             pluginJars.from(integrationTestJarTask.flatMap { it.archiveFile })
@@ -824,12 +864,7 @@ for (version in integrationTestVersions) {
             finalizedBy(checkTask)
         }
 
-    val priorTask = previousMatrixTask
-    if (priorTask != null) {
-        // Chain tasks to enforce order and fail fast.
-        testTask.configure { dependsOn(priorTask) }
-    }
-    previousMatrixTask = testTask
+    integrationTestResultChecks.add(checkTask)
     integrationTestMatrixTasks.add(testTask)
 }
 

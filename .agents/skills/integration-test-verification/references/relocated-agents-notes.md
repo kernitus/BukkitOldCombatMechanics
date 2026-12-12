@@ -22,9 +22,9 @@ This reference preserves detailed repository context that previously made the ro
 - Config is in `build.gradle.kts`.
 - `integrationTestVersions` comes from the property or defaults.
 - `requiredJavaVersion` selects Java based on version.
-- Pre-1.13 versions use `integrationTestJavaVersionLegacyPre13` (default 8).
+- Pre-1.13 Kotest runs default to Java 17. The platform observer defaults to Java 8 on those versions.
 - Modern versions use Java 25 if `>=1.20.5`, else Java 17.
-- Legacy vanilla jar cache: `downloadVanilla<version>` downloads Mojang server jars for `<=1.12` and writes `run/<version>/cache/mojang_<version>.jar`.
+- Legacy vanilla jar cache: `downloadVanilla<version>` downloads Mojang server jars for `<=1.16.5` and writes `run/<version>/cache/mojang_<version>.jar`.
 - Paper 1.12 sometimes fails to download the legacy vanilla jar from old Mojang endpoints; the custom `downloadVanilla` task uses the v2 manifest.
 
 ## Kotlin runner split
@@ -32,7 +32,7 @@ This reference preserves detailed repository context that previously made the ro
 - The current Kotest harness requires Java 17 or newer on every tested server.
 - Kotest runner class: `kernitus.plugin.OldCombatMechanics.KotestRunner`.
 - Project config: `KotestProjectConfig`.
-- `OCMTestMain` now always invokes Kotest. Override the pre-1.13 default with `-PintegrationTestJavaVersionLegacyPre13=17` and use `-PintegrationTestServerJar=run/<version>/cache/patched_<version>.jar` for 1.12 and 1.9.4.
+- Gradle runs Paperclip in patch-only mode before launching Kotest on legacy Paper unless a server jar is supplied.
 - Java 8 startup checks use the independent `platformTest` observer.
 
 ## Fake player notes

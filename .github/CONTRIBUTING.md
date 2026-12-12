@@ -41,14 +41,9 @@ The hook checks formatting. Gradle `check` also compiles the integration and API
 
 The hook and local builds share Gradle’s task-output cache. The hook also caches its task configuration. Kotlin recompiles affected sources incrementally. Gradle sizes its worker pool to the available processors, and Kotlin uses that count for JVM code generation.
 
-The current Kotest harness requires Java 17 or newer, including on legacy Paper. For 1.12 and 1.9.4 use Java 17 and an already prepared patched server jar, rather than launching the old bootstrap on Java 17:
+Gradle selects Java 17 or newer for Kotest and prepares each legacy Paper jar automatically. Run both legacy versions with `./gradlew integrationTest -PintegrationTestVersions=1.12,1.9.4`, or just one with `./gradlew integrationTest1_12`.
 
-```shell
-./gradlew integrationTest -PintegrationTestVersions=1.12 -PintegrationTestJavaVersionLegacyPre13=17 -PintegrationTestServerJar=run/1.12/cache/patched_1.12.jar
-./gradlew integrationTest -PintegrationTestVersions=1.9.4 -PintegrationTestJavaVersionLegacyPre13=17 -PintegrationTestServerJar=run/1.9.4/cache/patched_1.9.4.jar
-```
-
-The pre-1.13 Gradle default remains Java 8, which cannot run this Kotest harness. Java 8 plugin startup is checked separately by `platformTest`. For multiple focused specs, use one regex, for example `-Dkotest.filter.specs='*(ConsumableComponent|SwordBlocking)IntegrationTest'`. Require nonzero parsed case counts and inspect compact `test-failures.txt` summaries. Capability skips and tests omitted by filters are distinct from exercised assertions.
+Java 8 plugin startup is checked separately by `platformTest`. For multiple focused specs, use one regex, for example `-Dkotest.filter.specs='*(ConsumableComponent|SwordBlocking)IntegrationTest'`. Require nonzero parsed case counts and inspect compact `test-failures.txt` summaries. Capability skips and tests omitted by filters are distinct from exercised assertions.
 
 ## Module system
 OldCombatMechanics uses a modular system to make sure each feature is completely independent from any other, and can be toggled off and have no impact on server performance. This means each new module must extend the `Module` class, and implement a public constructor which takes an instance of the plugin and passes the module name to the superconstructor. The `Module` class also provides an overloadable `reload()` method which is called whenever the plugin is reloaded. If you are using any class-level variables they should probably be updated in here. This should also be used for any initialisation that might need to be done if the config section is changed and `ocm reload` is called. You may then call `reload()` from the constructor.
