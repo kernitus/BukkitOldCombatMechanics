@@ -15,11 +15,17 @@ import io.kotest.matchers.shouldBe
 import kernitus.plugin.OldCombatMechanics.module.ModuleChorusFruit
 import kernitus.plugin.OldCombatMechanics.utilities.CompatibilityCapabilities
 import kernitus.plugin.OldCombatMechanics.utilities.Config
+import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.block.BlockFace
 import org.bukkit.block.BlockState
+import org.bukkit.entity.Player
+import org.bukkit.event.EventPriority
+import org.bukkit.event.HandlerList
+import org.bukkit.event.Listener
+import org.bukkit.event.entity.FoodLevelChangeEvent
 import org.bukkit.event.player.PlayerItemConsumeEvent
 import org.bukkit.event.player.PlayerTeleportEvent
 import org.bukkit.inventory.ItemStack
@@ -79,7 +85,9 @@ class ChorusFruitIntegrationTest :
 
                 fun consume(
                     change: (PlayerItemConsumeEvent) -> Unit,
-                ) {
+                    finishNative: Boolean = false,
+                    afterNative: () -> Unit = {},
+                ): Pair<Int, Float> {
                     val event = PlayerItemConsumeEvent(player, ItemStack(Material.CHORUS_FRUIT))
                     val scheduler = Bukkit.getScheduler()
                     val before = scheduler.pendingTasks.map { it.taskId }.toSet()
@@ -87,7 +95,11 @@ class ChorusFruitIntegrationTest :
                     change(event)
                     val task = scheduler.pendingTasks.single { it.owner == ocm && it.isSync && it.taskId !in before }
                     try {
+                        if (finishNative) finishNativeFruit(player)
+                        afterNative()
+                        val nativeResult = player.foodLevel to player.saturation
                         (task as Runnable).run()
+                        return nativeResult
                     } finally {
                         task.cancel()
                     }
@@ -99,9 +111,49 @@ class ChorusFruitIntegrationTest :
                 consume({ it.setItem(ItemStack(Material.APPLE)) })
                 player.foodLevel shouldBe 10
                 player.saturation shouldBe 0f
-                consume({})
+                consume({}, finishNative = true)
                 player.foodLevel shouldBe 15
                 player.saturation shouldBe 3f
+
+                fun checkFoodDecision(
+                    expectedFood: Int,
+                    decision: (FoodLevelChangeEvent) -> Unit,
+                ) {
+                    player.foodLevel = 10
+                    player.saturation = 0f
+                    val listener = object : Listener {}
+                    var observed = false
+                    Bukkit.getPluginManager().registerEvent(
+                        FoodLevelChangeEvent::class.java,
+                        listener,
+                        EventPriority.HIGHEST,
+                        { _, event ->
+                            val food = event as FoodLevelChangeEvent
+                            if (food.entity === player) {
+                                observed = true
+                                decision(food)
+                            }
+                        },
+                        testPlugin,
+                    )
+                    try {
+                        val (nativeFood, nativeSaturation) = consume({}, finishNative = true)
+                        observed shouldBe true
+                        nativeFood shouldBe expectedFood
+                        player.foodLevel shouldBe expectedFood
+                        player.saturation shouldBe nativeSaturation
+                    } finally {
+                        HandlerList.unregisterAll(listener)
+                    }
+                }
+
+                checkFoodDecision(10) { it.isCancelled = true }
+                checkFoodDecision(12) { it.foodLevel = 12 }
+                player.foodLevel = 10
+                player.saturation = 0f
+                consume({}, finishNative = true) { player.saturation = 7f }
+                player.foodLevel shouldBe 14
+                player.saturation shouldBe 7f
             } finally {
                 fake.removePlayer()
                 configFile.writeText(originalConfig)
@@ -157,3 +209,24 @@ class ChorusFruitIntegrationTest :
             }
         }
     })
+
+private fun finishNativeFruit(player: Player) {
+    val craftItemStack = Class.forName("${Bukkit.getServer().javaClass.packageName}.inventory.CraftItemStack")
+    val fruit =
+        craftItemStack
+            .getMethod(
+                "asNMSCopy",
+                ItemStack::class.java,
+            ).invoke(null, ItemStack(Material.CHORUS_FRUIT))
+    val world = Reflector.invokeMethod<Any>(Reflector.getMethod(player.world.javaClass, "getHandle"), player.world)
+    val living = Reflector.invokeMethod<Any>(Reflector.getMethod(player.javaClass, "getHandle"), player)
+    val finish =
+        fruit.javaClass.methods.single {
+            val parameters = it.parameterTypes
+            it.returnType == fruit.javaClass &&
+                parameters.size == 2 &&
+                parameters[0].isInstance(world) &&
+                parameters[1].isInstance(living)
+        }
+    finish.invoke(fruit, world, living)
+}

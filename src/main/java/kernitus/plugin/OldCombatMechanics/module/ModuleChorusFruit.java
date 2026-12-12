@@ -21,6 +21,7 @@ import kernitus.plugin.OldCombatMechanics.utilities.CompatibilityCapabilities;
 import kernitus.plugin.OldCombatMechanics.utilities.MathsHelper;
 import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector;
+import kernitus.plugin.OldCombatMechanics.utilities.reflection.SpigotFunctionChooser;
 import org.bukkit.Bukkit;
 import org.bukkit.Effect;
 import org.bukkit.EntityEffect;
@@ -38,6 +39,7 @@ import org.bukkit.block.BlockFace;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
+import org.bukkit.event.entity.FoodLevelChangeEvent;
 import org.bukkit.event.player.PlayerItemConsumeEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
@@ -48,9 +50,16 @@ import org.bukkit.util.NumberConversions;
 /** A module to control chorus fruits. */
 public class ModuleChorusFruit extends OCMModule {
 
+  private static final int VANILLA_HUNGER = 4;
+  private static final float VANILLA_SATURATION = 2.4f;
+  private static final SpigotFunctionChooser<FoodLevelChangeEvent, Object, ItemStack> foodItem =
+      SpigotFunctionChooser.apiCompatCall(
+          (event, ignored) -> event.getItem(), (event, ignored) -> null);
+
   private final ConcurrentHashMap<UUID, Search> searches = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<UUID, PlayerItemConsumeEvent> chorusConsumptions =
       new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<UUID, Nutrition> pendingNutrition = new ConcurrentHashMap<>();
   private final AtomicBoolean warnedTeleportSequence = new AtomicBoolean();
   private final AtomicBoolean warnedImpulseReset = new AtomicBoolean();
 
@@ -66,6 +75,7 @@ public class ModuleChorusFruit extends OCMModule {
   public void reload() {
     searches.clear();
     chorusConsumptions.clear();
+    pendingNutrition.clear();
   }
 
   @EventHandler
@@ -84,14 +94,31 @@ public class ModuleChorusFruit extends OCMModule {
     final double saturationValue = module().getDouble("saturation-value");
     final int previousFoodLevel = player.getFoodLevel();
     final float previousSaturation = player.getSaturation();
+    final UUID id = player.getUniqueId();
+    final Nutrition nutrition = new Nutrition(e);
+    pendingNutrition.put(id, nutrition);
 
-    // Run it on the next tick to reset things while not cancelling the chorus fruit eat event
-    // This ensures the teleport event is fired and counts towards statistics
+    // Let the server act on the final consume and food events before adjusting its result.
     RegionTasks.later(
         plugin,
         player,
         () -> {
-          if (e.isCancelled() || e.getItem().getType() != Material.CHORUS_FRUIT) return;
+          if (!pendingNutrition.remove(id, nutrition)
+              || !isEnabled(player)
+              || e.isCancelled()
+              || e.getItem().getType() != Material.CHORUS_FRUIT) return;
+
+          final FoodLevelChangeEvent food = nutrition.food;
+          final int vanillaTarget = previousFoodLevel + VANILLA_HUNGER;
+          if (food != null && (food.isCancelled() || food.getFoodLevel() != vanillaTarget)) return;
+          final int expectedFood = food == null ? previousFoodLevel : Math.min(vanillaTarget, 20);
+          final float expectedSaturation =
+              food == null
+                  ? previousSaturation
+                  : Math.min(previousSaturation + VANILLA_SATURATION, expectedFood);
+          if (player.getFoodLevel() != expectedFood
+              || Float.compare(player.getSaturation(), expectedSaturation) != 0) return;
+
           final int newFoodLevel = Math.min(hungerValue + previousFoodLevel, 20);
           final float newSaturation =
               Math.min((float) (saturationValue + previousSaturation), newFoodLevel);
@@ -103,7 +130,44 @@ public class ModuleChorusFruit extends OCMModule {
               "Food level changed from: " + previousFoodLevel + " to " + player.getFoodLevel(),
               player);
         },
+        () -> pendingNutrition.remove(id, nutrition),
         2L);
+  }
+
+  @EventHandler(priority = EventPriority.LOWEST)
+  public void onFoodChange(FoodLevelChangeEvent event) {
+    final Nutrition nutrition = pendingNutrition.get(event.getEntity().getUniqueId());
+    if (nutrition == null
+        || nutrition.consume.isCancelled()
+        || nutrition.consume.getItem().getType() != Material.CHORUS_FRUIT) return;
+    final ItemStack item = foodItem.apply(event, null);
+    if (item != null ? item.getType() == Material.CHORUS_FRUIT : isLegacyChorusFoodEvent()) {
+      nutrition.food = event;
+    }
+  }
+
+  private static boolean isLegacyChorusFoodEvent() {
+    int listeners = 0;
+    boolean food = false;
+    for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
+      final String owner = frame.getClassName();
+      if (owner.equals("org.bukkit.plugin.RegisteredListener")
+          && frame.getMethodName().equals("callEvent")
+          && ++listeners > 1) return false;
+      if (!owner.startsWith("net.minecraft.")) continue;
+      if (owner.endsWith(".FoodMetaData")) food = true;
+      if (owner.endsWith(".ItemChorusFruit")) return food;
+    }
+    return false;
+  }
+
+  private static final class Nutrition {
+    final PlayerItemConsumeEvent consume;
+    FoodLevelChangeEvent food;
+
+    Nutrition(PlayerItemConsumeEvent consume) {
+      this.consume = consume;
+    }
   }
 
   @EventHandler
@@ -244,6 +308,7 @@ public class ModuleChorusFruit extends OCMModule {
     final UUID id = event.getPlayer().getUniqueId();
     searches.remove(id);
     chorusConsumptions.remove(id);
+    pendingNutrition.remove(id);
   }
 
   /**
