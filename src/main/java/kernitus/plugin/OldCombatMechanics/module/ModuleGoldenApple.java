@@ -15,6 +15,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
+import kernitus.plugin.OldCombatMechanics.utilities.CompatibilityCapabilities;
 import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
 import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import kernitus.plugin.OldCombatMechanics.utilities.potions.PotionEffects;
@@ -29,6 +30,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.CrafterCraftEvent;
 import org.bukkit.event.inventory.PrepareItemCraftEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerItemConsumeEvent;
@@ -56,6 +58,7 @@ public class ModuleGoldenApple extends OCMModule {
       SpigotFunctionChooser.apiCompatCall(
           (effect, ignored) -> effect.hasIcon(), (effect, ignored) -> true);
   private static final XMaterial ENCHANTED_GOLDEN_APPLE = XMaterial.ENCHANTED_GOLDEN_APPLE;
+  private static final String ENCHANTED_APPLE_RECIPE_KEY = "minecraft";
   private ShapedRecipe enchantedAppleRecipe;
   private final Set<String> warnedUnknownEffectTypes = new HashSet<>();
 
@@ -80,6 +83,10 @@ public class ModuleGoldenApple extends OCMModule {
             EventPriority.NORMAL,
             (listener, event) -> onPlayerQuit((PlayerQuitEvent) event),
             plugin);
+    // The recipe remains in the server registry when a reload disables this module.
+    if (CompatibilityCapabilities.isBukkitClassAvailable(
+        "org.bukkit.event.block.CrafterCraftEvent"))
+      Bukkit.getPluginManager().registerEvents(new CrafterListener(), plugin);
   }
 
   @SuppressWarnings("deprecated")
@@ -108,7 +115,8 @@ public class ModuleGoldenApple extends OCMModule {
 
     try {
       enchantedAppleRecipe =
-          new ShapedRecipe(new NamespacedKey(plugin, "MINECRAFT"), createEnchantedGoldenApple());
+          new ShapedRecipe(
+              new NamespacedKey(plugin, ENCHANTED_APPLE_RECIPE_KEY), createEnchantedGoldenApple());
     } catch (NoClassDefFoundError e) {
       enchantedAppleRecipe = new ShapedRecipe(createEnchantedGoldenApple());
     }
@@ -129,6 +137,20 @@ public class ModuleGoldenApple extends OCMModule {
       if (!Bukkit.getRecipesFor(createEnchantedGoldenApple()).isEmpty()) return;
       Bukkit.addRecipe(enchantedAppleRecipe);
       debug("Added napple recipe");
+    }
+  }
+
+  private final class CrafterListener implements Listener {
+    private final NamespacedKey recipeKey = new NamespacedKey(plugin, ENCHANTED_APPLE_RECIPE_KEY);
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onCrafterCraft(CrafterCraftEvent event) {
+      if (recipeKey.equals(event.getRecipe().getKey())
+          && !isSettingEnabled("no-conflict-mode")
+          && (!isEnabled(event.getBlock().getWorld())
+              || !isSettingEnabled("enchanted-golden-apple-crafting"))) {
+        event.setCancelled(true);
+      }
     }
   }
 

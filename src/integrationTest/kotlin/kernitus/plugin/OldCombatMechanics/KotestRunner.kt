@@ -206,6 +206,7 @@ object KotestRunner {
                             UpdateCheckerIntegrationTest::class,
                             ModesetRulesIntegrationTest::class,
                             PlayerModuleOverrideApiIntegrationTest::class,
+                            DisableCraftingIntegrationTest::class,
                             DisableOffhandIntegrationTest::class,
                             DisableOffhandReflectionIntegrationTest::class,
                             InGameTesterIntegrationTest::class,
