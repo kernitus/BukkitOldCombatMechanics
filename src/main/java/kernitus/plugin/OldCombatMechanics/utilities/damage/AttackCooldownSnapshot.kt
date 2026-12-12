@@ -38,7 +38,10 @@ object AttackCooldownSnapshot {
         val frameMethod: String,
     )
 
-    private val attempts = ConcurrentHashMap<UUID, List<Attempt>>()
+    // Replace the map after deactivation so a concurrent Folia callback cannot republish
+    // an observation from before the change.
+    @Volatile
+    private var attempts: ConcurrentHashMap<UUID, List<Attempt>>? = null
 
     // The preattack and damage callbacks share a native call stack, including nested dispatches.
     private val active = ThreadLocal<Attempt>()
@@ -51,8 +54,19 @@ object AttackCooldownSnapshot {
         stack.count { it.className == listenerClass && it.methodName == "callEvent" }
 
     @JvmStatic
+    fun setEnabled(enabled: Boolean) {
+        val previous = attempts
+        if (enabled) {
+            if (previous == null) attempts = ConcurrentHashMap()
+        } else {
+            attempts = null
+            previous?.clear()
+        }
+    }
+
+    @JvmStatic
     fun register(plugin: Plugin) {
-        attempts.clear()
+        setEnabled(false)
         active.remove()
         strengthAvailable = true
         val eventClass =
@@ -73,7 +87,7 @@ object AttackCooldownSnapshot {
         // A suppressed attack has no final damage callback. Bound pending observations with one
         // shared task, including when no subsequent attack arrives to replace that player's entry.
         if (!RegionTasks.isFolia()) {
-            Bukkit.getScheduler().runTaskTimer(plugin, Runnable { attempts.clear() }, 1L, 1L)
+            Bukkit.getScheduler().runTaskTimer(plugin, Runnable { attempts?.clear() }, 1L, 1L)
         }
     }
 
@@ -81,6 +95,7 @@ object AttackCooldownSnapshot {
         plugin: Plugin,
         event: PrePlayerAttackEntityEvent,
     ) {
+        val pending = attempts ?: return
         if (!strengthAvailable) return
         val stack = Thread.currentThread().stackTrace
         // Capture the native caller rather than depending on mapped attack method names.
@@ -96,7 +111,7 @@ object AttackCooldownSnapshot {
         }
         val frameFromBottom = stack.size - nativeIndex
         val playerId = event.player.uniqueId
-        attempts.computeIfPresent(playerId) { _, observations ->
+        pending.computeIfPresent(playerId) { _, observations ->
             observations.filter { it.frameFromBottom < frameFromBottom }.takeIf { it.isNotEmpty() }
         }
         if (event.isCancelled || !event.willAttack()) return
@@ -105,7 +120,7 @@ object AttackCooldownSnapshot {
                 event.player.getCooledAttackStrength(0.5f)
             } catch (_: NoSuchMethodError) {
                 strengthAvailable = false
-                attempts.clear()
+                pending.clear()
                 return
             }
         val frame = stack[nativeIndex]
@@ -119,11 +134,11 @@ object AttackCooldownSnapshot {
                 frame.className,
                 frame.methodName,
             )
-        attempts.compute(playerId) { _, observations -> observations.orEmpty() + attempt }
-        if (RegionTasks.isFolia()) {
+        pending.compute(playerId) { _, observations -> observations.orEmpty() + attempt }
+        if (RegionTasks.isFolia() && attempts === pending) {
             val discard =
                 Runnable {
-                    attempts.computeIfPresent(playerId) { _, observations ->
+                    pending.computeIfPresent(playerId) { _, observations ->
                         observations.filter { it !== attempt }.takeIf { it.isNotEmpty() }
                     }
                 }
@@ -139,7 +154,7 @@ object AttackCooldownSnapshot {
         if (event is EntityDamageByEntityEvent &&
             event.cause == EntityDamageEvent.DamageCause.ENTITY_ATTACK
         ) {
-            attempts.computeIfPresent(event.damager.uniqueId) { _, observations ->
+            attempts?.computeIfPresent(event.damager.uniqueId) { _, observations ->
                 val stack = Thread.currentThread().stackTrace
                 val depth = dispatchDepth(stack)
                 val match =

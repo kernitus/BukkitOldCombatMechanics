@@ -68,6 +68,7 @@ public class EntityDamageByEntityListener extends OCMModule {
     super(plugin, "entity-damage-listener");
     INSTANCE = this;
     AttackCooldownSnapshot.register(plugin);
+    plugin.addDisableListener(() -> AttackCooldownSnapshot.setEnabled(false));
     if (RegionTasks.isFolia()) {
       // Run after the ordered LOWEST group. A re-enabled listener can reclaim this victim first.
       Bukkit.getPluginManager()
@@ -109,10 +110,13 @@ public class EntityDamageByEntityListener extends OCMModule {
   private void setEnabled(boolean enabled) {
     if (this.enabled == enabled) return;
     if (!enabled) historyGeneration++;
+    // Publish capture before opening the damage path on other regions.
+    if (enabled) AttackCooldownSnapshot.setEnabled(true);
     this.enabled = enabled;
     if (enabled) {
       startExpirySweeperIfNeeded();
     } else {
+      AttackCooldownSnapshot.setEnabled(false);
       stopExpirySweeperIfNeeded();
       pendingDamages.clear();
       if (RegionTasks.isFolia()) {

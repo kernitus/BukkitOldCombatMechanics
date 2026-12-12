@@ -17,6 +17,7 @@ import io.kotest.matchers.doubles.plusOrMinus
 import io.kotest.matchers.shouldBe
 import kernitus.plugin.OldCombatMechanics.api.OldCombatMechanicsAPI
 import kernitus.plugin.OldCombatMechanics.utilities.Config
+import kernitus.plugin.OldCombatMechanics.utilities.damage.AttackCooldownSnapshot
 import kernitus.plugin.OldCombatMechanics.utilities.damage.BlockingDamageRecalculation
 import kernitus.plugin.OldCombatMechanics.utilities.damage.DamageUtils
 import kernitus.plugin.OldCombatMechanics.utilities.damage.OCMEntityDamageByEntityEvent
@@ -62,6 +63,14 @@ class WeaponDamageBaselineIntegrationTest :
         val ocm = JavaPlugin.getPlugin(OCMMain::class.java)
         extensions(MainThreadDispatcherExtension(plugin))
 
+        val preAttackEvent =
+            try {
+                Class
+                    .forName("io.papermc.paper.event.player.PrePlayerAttackEntityEvent")
+                    .asSubclass(Event::class.java)
+            } catch (_: ClassNotFoundException) {
+                null
+            }
         val distinctSweepCause = EntityDamageEvent.DamageCause.values().any { it.name == "ENTITY_SWEEP_ATTACK" }
         val sweepingEdgeAvailable = XEnchantment.SWEEPING_EDGE.get() != null
         val sweepingEdgeReason = "Native Sweeping Edge enchantment is absent on this server"
@@ -1612,22 +1621,74 @@ class WeaponDamageBaselineIntegrationTest :
             }
         }
 
+        for (initiallyEnabled in listOf(false, true)) {
+            test("preattack discards earlier observations across activation starting with enabled=$initiallyEnabled")
+                .config(enabledOrReasonIf = { Enabled(preAttackEvent != null, "Public preattack event is absent") }) {
+                    fixture {
+                        configure(initiallyEnabled)
+                        equip(weapon("DIAMOND_SWORD"))
+                        val victim = target()
+                        val control = target()
+                        val observer = object : Listener {}
+                        listeners.add(observer)
+                        var activated = false
+                        var callbackFailure: Throwable? = null
+                        var snapshot: Float? = null
+                        var controlStrength: Float? = null
+                        val damageListener =
+                            object : Listener {
+                                @EventHandler
+                                fun observe(event: OCMEntityDamageByEntityEvent) {
+                                    if (event.damager != attacker) return
+                                    when (event.damagee) {
+                                        victim -> {
+                                            snapshot = AttackCooldownSnapshot.strength(attacker)
+                                            activated = true
+                                        }
+
+                                        control -> {
+                                            controlStrength = AttackCooldownSnapshot.strength(attacker)
+                                        }
+                                    }
+                                }
+                            }
+                        listeners.add(damageListener)
+                        Bukkit.getPluginManager().registerEvents(damageListener, plugin)
+                        val eventClass = checkNotNull(preAttackEvent)
+                        Bukkit.getPluginManager().registerEvent(
+                            eventClass,
+                            observer,
+                            EventPriority.MONITOR,
+                            { _, event ->
+                                runCatching {
+                                    if (eventClass.getMethod("getPlayer").invoke(event) == attacker &&
+                                        eventClass.getMethod("getAttacked").invoke(event) == victim
+                                    ) {
+                                        if (initiallyEnabled) configure(false)
+                                        configure(true)
+                                    }
+                                }.onFailure { callbackFailure = it }
+                            },
+                            plugin,
+                        )
+                        attack(victim)
+                        callbackFailure?.let { throw it }
+                        activated shouldBe true
+                        snapshot shouldBe null
+                        attack(control)
+                        controlStrength shouldBe 1.0f
+                    }
+                }
+        }
+
         for (scenario in listOf(
             "nested preattack",
             "cancelled preattack",
             "suppressed attack",
             "fabricated preattack",
         )) {
-            val preClass =
-                try {
-                    Class
-                        .forName("io.papermc.paper.event.player.PrePlayerAttackEntityEvent")
-                        .asSubclass(Event::class.java)
-                } catch (_: ClassNotFoundException) {
-                    null
-                }
             test("native cooldown snapshot isolates $scenario and foreign damage")
-                .config(enabledOrReasonIf = { Enabled(preClass != null, "Public preattack event is absent") }) {
+                .config(enabledOrReasonIf = { Enabled(preAttackEvent != null, "Public preattack event is absent") }) {
                     fixture {
                         suspend fun sample(enabled: Boolean): Double {
                             configure(enabled)
@@ -1644,7 +1705,7 @@ class WeaponDamageBaselineIntegrationTest :
                             var observed = false
                             var callbackFailure: Throwable? = null
                             val listener = object : Listener {}
-                            val eventClass = checkNotNull(preClass)
+                            val eventClass = checkNotNull(preAttackEvent)
                             Bukkit.getPluginManager().registerEvent(
                                 eventClass,
                                 listener,
