@@ -92,7 +92,7 @@ repositories {
 }
 
 group = "kernitus.plugin.OldCombatMechanics"
-version = "2.8.2-SNAPSHOT" // x-release-please-version
+version = "2.9.0" // x-release-please-version
 description = "OldCombatMechanics"
 
 java {

@@ -1,5 +1,44 @@
 # Changelog
 
+## [2.9.0](https://github.com/kernitus/BukkitOldCombatMechanics/compare/v2.8.1...v2.9.0) (2026-12-12)
+
+
+### Features
+
+* **folia:** run combat mechanics on Folia servers ([#708](https://github.com/kernitus/BukkitOldCombatMechanics/issues/708)) ([19d0268](https://github.com/kernitus/BukkitOldCombatMechanics/commit/19d0268e1be4c43ad88edf1fb06235a7960cce49))
+* **packets:** reuse the server's PacketEvents when compatible ([#998](https://github.com/kernitus/BukkitOldCombatMechanics/issues/998)) ([7687da8](https://github.com/kernitus/BukkitOldCombatMechanics/commit/7687da836ace7a2ac85e37beda4384dd17d3d9ae))
+
+
+### Bug Fixes
+
+* **api:** deliver events to force-enabled player modules ([618a0b7](https://github.com/kernitus/BukkitOldCombatMechanics/commit/618a0b7c4b001d03522c9ff3c4313be9efb530fb))
+* **apples:** apply effects and cooldowns after consumption is accepted ([2c0b4fd](https://github.com/kernitus/BukkitOldCombatMechanics/commit/2c0b4fdada0e569c4420da03cf5739b174e5cd70))
+* **apples:** distinguish enchanted apples in legacy cooldown checks ([48d4fb4](https://github.com/kernitus/BukkitOldCombatMechanics/commit/48d4fb42fa6e54d83300547077c618f7e89c24b9))
+* **apples:** report shared cooldowns from the latest consumption ([b25eae9](https://github.com/kernitus/BukkitOldCombatMechanics/commit/b25eae9b697c26c2058b874c506a7bf4b6415530))
+* **config:** keep the active settings when a reload fails ([5ab2fb1](https://github.com/kernitus/BukkitOldCombatMechanics/commit/5ab2fb1e0db2295ec7dd3a76fe0a0be904ce24bd))
+* **config:** preserve custom map entries during upgrades ([5993d10](https://github.com/kernitus/BukkitOldCombatMechanics/commit/5993d1031cd691e39d1b2a42fc9c9c868b85def8))
+* **config:** reject duplicate module entries on reload ([5ce997b](https://github.com/kernitus/BukkitOldCombatMechanics/commit/5ce997b313b0200173627f3bc727c741bde421fa))
+* **config:** stop failed upgrades without retrying recursively ([0748063](https://github.com/kernitus/BukkitOldCombatMechanics/commit/0748063e2dc661f8714ae3e126e4ed4818467c60))
+* **folia:** honour chorus teleport vetoes and preserve offhand items during reload ([#708](https://github.com/kernitus/BukkitOldCombatMechanics/issues/708)) ([1247ae6](https://github.com/kernitus/BukkitOldCombatMechanics/commit/1247ae6695391f4863fe0602b7d2d9cccce587d0))
+* **folia:** preserve offhand items, combat immunity and safe chorus landings ([#708](https://github.com/kernitus/BukkitOldCombatMechanics/issues/708)) ([6038e8c](https://github.com/kernitus/BukkitOldCombatMechanics/commit/6038e8c808a4da8e61d46b993e9e7f02a9199300))
+* **folia:** restore chorus teleport effects, offhand items and attack speed ([#708](https://github.com/kernitus/BukkitOldCombatMechanics/issues/708)) ([a9ad65c](https://github.com/kernitus/BukkitOldCombatMechanics/commit/a9ad65cbfc85a12a09489b5e31890a510c39e9a6))
+* **knockback:** preserve arrow knockback after same-tick melee on Paper 1.12.2 ([#708](https://github.com/kernitus/BukkitOldCombatMechanics/issues/708)) ([296af97](https://github.com/kernitus/BukkitOldCombatMechanics/commit/296af97299a4ac07c2a8e46ab3471ba384c7da8f))
+* **modesets:** retain world restrictions when an unload is cancelled ([c2eb0e2](https://github.com/kernitus/BukkitOldCombatMechanics/commit/c2eb0e2e340a649b66ef171feffb81beff07ef7d))
+* **packets:** decode named sound identifiers on legacy servers ([13594c6](https://github.com/kernitus/BukkitOldCombatMechanics/commit/13594c661b77c10363b41e64af472244e3389ab3))
+* **pearls:** preserve native throws when removing the cooldown ([c1ba51b](https://github.com/kernitus/BukkitOldCombatMechanics/commit/c1ba51b4e335428cd9050d86e27956424c5de497))
+* **storage:** coalesce scheduled player saves ([ce1d742](https://github.com/kernitus/BukkitOldCombatMechanics/commit/ce1d742e96b7d47ce09d66d8c914b38d558cb16b))
+* **storage:** preserve unreadable player data on startup ([a6e40a2](https://github.com/kernitus/BukkitOldCombatMechanics/commit/a6e40a22ab56e469de65022916f93a7c776b9e47))
+* **storage:** replace player data only after a complete save ([29e5fa3](https://github.com/kernitus/BukkitOldCombatMechanics/commit/29e5fa3f8fd59fbba4105edda93ad5304b91cc83))
+* **storage:** save consistent player snapshots in write order ([9b968a1](https://github.com/kernitus/BukkitOldCombatMechanics/commit/9b968a1757dc2a32e39b937b2122a6cf13dba67a))
+* **updater:** notify the permitted player who triggered the update check ([76b24fe](https://github.com/kernitus/BukkitOldCombatMechanics/commit/76b24fe272e0c05ce2d4bdafaf5e08519f789ae0))
+* **updater:** validate downloaded plugins before staging them for installation ([6064677](https://github.com/kernitus/BukkitOldCombatMechanics/commit/60646778684909e16e5b960c1d9073179d072da4))
+
+
+### Performance
+
+* **modesets:** read active player modesets directly from memory ([8a73b0e](https://github.com/kernitus/BukkitOldCombatMechanics/commit/8a73b0e81cec39a865bcd3202e42e6efbbdffc0c))
+* **projectiles:** skip launch attribution when no correction applies ([3e6f635](https://github.com/kernitus/BukkitOldCombatMechanics/commit/3e6f6359fb8a883051bc114377ff8182f76d8844))
+
 ## [2.8.1](https://github.com/kernitus/BukkitOldCombatMechanics/compare/v2.8.0...v2.8.1) (2026-11-16)
 
 
