@@ -7,6 +7,7 @@
 package kernitus.plugin.OldCombatMechanics
 
 import com.cryptomorin.xseries.XAttribute
+import com.cryptomorin.xseries.XEnchantment
 import com.cryptomorin.xseries.XPotion
 import com.google.common.base.Function
 import io.kotest.common.ExperimentalKotest
@@ -423,6 +424,34 @@ class OldArmourStrengthModesetIntegrationTest :
                     }
                 }
             }
+        }
+
+        for ((causeName, expectedMagic) in listOf(
+            "FIRE_TICK" to -0.8,
+            "DROWNING" to -0.8,
+            "SUFFOCATION" to -0.8,
+            "VOID" to 0.0,
+            "STARVATION" to 0.0,
+        )) {
+            val cause = EntityDamageEvent.DamageCause.values().firstOrNull { it.name == causeName }
+            test("legacy cause fallback applies the correct Protection reduction for $causeName")
+                .config(enabledOrReasonIf = { Enabled(cause != null, "$causeName damage cause is absent") }) {
+                    withIssue861Config {
+                        runSync {
+                            setModeset("old")
+                            val chestplate = ItemStack(Material.DIAMOND_CHESTPLATE)
+                            chestplate.addEnchantment(checkNotNull(XEnchantment.PROTECTION.getEnchant()), 1)
+                            player.inventory.setChestplate(chestplate)
+                            val event = createExplosionDamageEvent(cause = checkNotNull(cause))
+
+                            module.onEntityDamage(event)
+
+                            event.getDamage(EntityDamageEvent.DamageModifier.ARMOR) shouldBe (0.0 plusOrMinus 0.0001)
+                            event.getDamage(EntityDamageEvent.DamageModifier.MAGIC) shouldBe
+                                (expectedMagic plusOrMinus 0.0001)
+                        }
+                    }
+                }
         }
 
         for (amplifier in listOf(4, 5, 255)) {
