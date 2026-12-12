@@ -98,7 +98,7 @@ public class ModuleAttackCooldown extends OCMModule {
     }
   }
 
-  @EventHandler(priority = EventPriority.HIGHEST)
+  @EventHandler(priority = EventPriority.MONITOR)
   public void onHotbarChange(PlayerItemHeldEvent e) {
     if (e.isCancelled()) {
       adjustAttackSpeed(e.getPlayer());
@@ -107,7 +107,7 @@ public class ModuleAttackCooldown extends OCMModule {
     }
   }
 
-  @EventHandler(priority = EventPriority.HIGHEST)
+  @EventHandler(priority = EventPriority.MONITOR)
   public void onSwapHandItems(PlayerSwapHandItemsEvent e) {
     if (e.isCancelled()) {
       adjustAttackSpeed(e.getPlayer());

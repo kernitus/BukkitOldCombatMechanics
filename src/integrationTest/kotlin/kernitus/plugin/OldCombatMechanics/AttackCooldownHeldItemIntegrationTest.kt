@@ -11,13 +11,11 @@ import io.kotest.assertions.withClue
 import io.kotest.common.ExperimentalKotest
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.doubles.plusOrMinus
-import io.kotest.matchers.doubles.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import kernitus.plugin.OldCombatMechanics.api.OldCombatMechanicsAPI
 import kernitus.plugin.OldCombatMechanics.module.ModuleAttackCooldown
 import kernitus.plugin.OldCombatMechanics.utilities.Config
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage
-import kotlinx.coroutines.delay
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Location
@@ -49,6 +47,7 @@ import org.bukkit.event.player.PlayerSwapHandItemsEvent
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.java.JavaPlugin
 import java.util.concurrent.Callable
+import kotlin.math.ceil
 
 @OptIn(ExperimentalKotest::class)
 class AttackCooldownHeldItemIntegrationTest :
@@ -136,10 +135,6 @@ class AttackCooldownHeldItemIntegrationTest :
                         task.cancel()
                     }
                 }
-        }
-
-        suspend fun waitForPossibleDeferredWork() {
-            delay(2 * 50L)
         }
 
         suspend fun withAttackCooldownConfig(
@@ -618,13 +613,22 @@ class AttackCooldownHeldItemIntegrationTest :
 
                 try {
                     runSync {
-                        spawned.player.inventory.setItemInMainHand(ItemStack(spear))
-                        fireJoin(spawned.player)
+                        val player = spawned.player
+                        player.inventory.setItemInMainHand(ItemStack(spear))
+                        fireJoin(player)
+
+                        // Drive the fake connection's native player ticks within one server task.
+                        // Paper can leave a fake player unticked even in a loaded chunk.
+                        val handle = player.javaClass.getMethod("getHandle").invoke(player)
+                        val tickPlayer = handle.javaClass.getMethod("doTick")
+                        tickPlayer.invoke(handle)
+                        effectiveAttackSpeed(player) shouldBe (targetAttackSpeed plusOrMinus 0.01)
+                        repeat(ceil(20.0 / targetAttackSpeed).toInt()) { tickPlayer.invoke(handle) }
+                        player.attackCooldown shouldBe 1.0f
+
                         val spawnedZombie =
                             world.spawnEntity(
-                                spawned.player.location
-                                    .clone()
-                                    .add(0.0, 0.0, 2.0),
+                                player.location.add(0.0, 0.0, 2.0),
                                 EntityType.ZOMBIE,
                             ) as Zombie
                         zombie = spawnedZombie
@@ -633,19 +637,20 @@ class AttackCooldownHeldItemIntegrationTest :
                             maximumNoDamageTicks = 0
                             noDamageTicks = 0
                         }
-                        spawned.fake.attack(spawnedZombie)
-                    }
-                    waitForPossibleDeferredWork()
-
-                    val cooldownAfterAttack = runSync { spawned.player.attackCooldown.toDouble() }
-                    val baseAttackSpeed = runSync { currentAttackSpeed(spawned.player) }
-                    val effectiveAttackSpeed = runSync { effectiveAttackSpeed(spawned.player) }
-
-                    withClue(
-                        "cooldownAfterAttack=$cooldownAfterAttack " +
-                            "baseAttackSpeed=$baseAttackSpeed effectiveAttackSpeed=$effectiveAttackSpeed",
-                    ) {
-                        cooldownAfterAttack.shouldBeGreaterThan(0.0)
+                        val before = spawnedZombie.health
+                        player.attack(spawnedZombie)
+                        withClue("The native spear attack must damage its target") {
+                            (spawnedZombie.health < before) shouldBe true
+                        }
+                        val reset = player.attackCooldown
+                        withClue("Cooldown immediately after the attack was $reset") {
+                            (reset >= 0.0f && reset < 1.0f) shouldBe true
+                        }
+                        tickPlayer.invoke(handle)
+                        val recharged = player.attackCooldown
+                        withClue("Expected partial recharge after one native tick, got $recharged from $reset") {
+                            (recharged > reset && recharged < 1.0f) shouldBe true
+                        }
                     }
                 } finally {
                     runSync { zombie?.remove() }
@@ -699,7 +704,7 @@ class AttackCooldownHeldItemIntegrationTest :
                 val spawned = spawnFake(world)
                 val canceller =
                     object : Listener {
-                        @EventHandler(priority = EventPriority.LOWEST)
+                        @EventHandler(priority = EventPriority.HIGHEST)
                         fun onHeld(event: PlayerItemHeldEvent) {
                             if (event.player.uniqueId == spawned.player.uniqueId) {
                                 event.isCancelled = true
@@ -720,6 +725,7 @@ class AttackCooldownHeldItemIntegrationTest :
                     runSync {
                         val event = PlayerItemHeldEvent(spawned.player, 0, 1)
                         Bukkit.getPluginManager().callEvent(event)
+                        event.isCancelled shouldBe true
                     }
 
                     runSync { spawned.player.inventory.heldItemSlot } shouldBe 0
@@ -731,48 +737,47 @@ class AttackCooldownHeldItemIntegrationTest :
             }
         }
 
-        test("cancelled hand swaps keep attack speed tied to the actual main-hand item") {
+        test("the offhand module veto leaves attack speed tied to the actual main-hand item") {
             withAttackCooldownConfig(
                 genericAttackSpeed = 12.0,
                 heldItemAttackSpeeds = mapOf("IRON_SWORD" to 19.0),
             ) {
                 val world = checkNotNull(Bukkit.getWorld("world"))
                 val spawned = spawnFake(world)
-                val canceller =
-                    object : Listener {
-                        @EventHandler(priority = EventPriority.LOWEST)
-                        fun onSwap(event: PlayerSwapHandItemsEvent) {
-                            if (event.player.uniqueId == spawned.player.uniqueId) {
-                                event.isCancelled = true
-                            }
-                        }
-                    }
-
                 try {
                     runSync {
-                        Bukkit.getPluginManager().registerEvents(canceller, testPlugin)
-                        spawned.player.inventory.setItemInMainHand(ItemStack(Material.IRON_SWORD))
-                        spawned.player.inventory.setItemInOffHand(ItemStack(Material.STICK))
-                        fireJoin(spawned.player)
-                    }
-                    runSync { currentAttackSpeed(spawned.player) } shouldBe (19.0 plusOrMinus 0.01)
+                        val player = spawned.player
+                        val api = checkNotNull(Bukkit.getServicesManager().load(OldCombatMechanicsAPI::class.java))
+                        val offhand = checkNotNull(ModuleLoader.getConfigurableModule("disable-offhand"))
+                        val settings = offhand.module()
+                        val original = listOf("whitelist", "items", "denied-message").associateWith(settings::get)
+                        try {
+                            settings.set("whitelist", false)
+                            settings.set("items", listOf("IRON_SWORD"))
+                            settings.set("denied-message", "")
+                            offhand.reload()
+                            api.forceEnableModuleForPlayer(player, offhand.configName)
+                            player.inventory.setItemInMainHand(ItemStack(Material.IRON_SWORD))
+                            player.inventory.setItemInOffHand(ItemStack(Material.STICK))
+                            fireJoin(player)
+                            currentAttackSpeed(player) shouldBe 19.0
 
-                    runSync {
-                        val oldMainHand = spawned.player.inventory.itemInMainHand
-                        val oldOffHand = spawned.player.inventory.itemInOffHand
-                        val event =
-                            PlayerSwapHandItemsEvent(
-                                spawned.player,
-                                oldOffHand,
-                                oldMainHand,
-                            )
-                        Bukkit.getPluginManager().callEvent(event)
+                            val event =
+                                PlayerSwapHandItemsEvent(
+                                    player,
+                                    player.inventory.itemInOffHand,
+                                    player.inventory.itemInMainHand,
+                                )
+                            Bukkit.getPluginManager().callEvent(event)
+                            event.isCancelled shouldBe true
+                            currentAttackSpeed(player) shouldBe 19.0
+                        } finally {
+                            api.clearModuleOverrideForPlayer(player, offhand.configName)
+                            original.forEach { (key, value) -> settings.set(key, value) }
+                            offhand.reload()
+                        }
                     }
-
-                    runSync { spawned.player.inventory.itemInMainHand.type } shouldBe Material.IRON_SWORD
-                    runSync { currentAttackSpeed(spawned.player) } shouldBe (19.0 plusOrMinus 0.01)
                 } finally {
-                    runSync { HandlerList.unregisterAll(canceller) }
                     cleanup(spawned)
                 }
             }
@@ -796,13 +801,15 @@ class AttackCooldownHeldItemIntegrationTest :
                     runSync { currentAttackSpeed(spawned.player) } shouldBe (19.0 plusOrMinus 0.01)
 
                     runSync {
-                        val event = PlayerItemHeldEvent(spawned.player, 0, 1)
-                        Bukkit.getPluginManager().callEvent(event)
-                        spawned.player.inventory.heldItemSlot = 1
-                        spawned.player.inventory.heldItemSlot = 0
+                        completeInventoryTransaction {
+                            val event = PlayerItemHeldEvent(spawned.player, 0, 1)
+                            Bukkit.getPluginManager().callEvent(event)
+                            event.isCancelled shouldBe false
+                            spawned.player.inventory.heldItemSlot = 1
+                            currentAttackSpeed(spawned.player) shouldBe 12.0
+                            spawned.player.inventory.heldItemSlot = 0
+                        }
                     }
-
-                    waitForPossibleDeferredWork()
 
                     runSync { spawned.player.inventory.heldItemSlot } shouldBe 0
                     runSync { spawned.player.inventory.itemInMainHand.type } shouldBe Material.IRON_SWORD
@@ -813,7 +820,7 @@ class AttackCooldownHeldItemIntegrationTest :
             }
         }
 
-        test("unchanged post-swap inventory keeps the swap-applied attack speed without deferred re-checking") {
+        test("later inventory changes after a swap do not trigger deferred attack-speed reconciliation") {
             withAttackCooldownConfig(
                 genericAttackSpeed = 12.0,
                 heldItemAttackSpeeds = mapOf("IRON_SWORD" to 19.0),
@@ -830,22 +837,23 @@ class AttackCooldownHeldItemIntegrationTest :
                     runSync { currentAttackSpeed(spawned.player) } shouldBe (12.0 plusOrMinus 0.01)
 
                     runSync {
-                        val oldMainHand = spawned.player.inventory.itemInMainHand
-                        val oldOffHand = spawned.player.inventory.itemInOffHand
-                        val event =
-                            PlayerSwapHandItemsEvent(
-                                spawned.player,
-                                oldOffHand,
-                                oldMainHand,
-                            )
-                        Bukkit.getPluginManager().callEvent(event)
-                        spawned.player.inventory.setItemInMainHand(event.mainHandItem)
-                        spawned.player.inventory.setItemInOffHand(event.offHandItem)
+                        completeInventoryTransaction {
+                            val inventory = spawned.player.inventory
+                            val event =
+                                PlayerSwapHandItemsEvent(
+                                    spawned.player,
+                                    inventory.itemInOffHand,
+                                    inventory.itemInMainHand,
+                                )
+                            Bukkit.getPluginManager().callEvent(event)
+                            event.isCancelled shouldBe false
+                            inventory.setItemInMainHand(event.mainHandItem)
+                            inventory.setItemInOffHand(event.offHandItem)
+                            currentAttackSpeed(spawned.player) shouldBe 19.0
+                            inventory.setItemInMainHand(ItemStack(Material.STICK))
+                        }
                     }
-
-                    waitForPossibleDeferredWork()
-
-                    runSync { spawned.player.inventory.itemInMainHand.type } shouldBe Material.IRON_SWORD
+                    runSync { spawned.player.inventory.itemInMainHand.type } shouldBe Material.STICK
                     runSync { currentAttackSpeed(spawned.player) } shouldBe (19.0 plusOrMinus 0.01)
                 } finally {
                     cleanup(spawned)
