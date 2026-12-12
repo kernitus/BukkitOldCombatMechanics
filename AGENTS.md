@@ -6,6 +6,7 @@ This file holds always-on repository guidance and routing hints. Detailed workfl
 
 ## Always-on rules
 
+- Keep `README.md` up to date in the same change whenever you add, change or remove user-facing features, configuration options, commands or supported platforms. Include new modules in the configurable features list.
 - Use British English spelling and phraseology at all times.
 - Do **not** use American English spelling or phraseology.
 - Use conventional commit format.

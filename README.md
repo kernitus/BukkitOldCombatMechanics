@@ -76,6 +76,7 @@ Features are grouped in `module`s as listed below, and can be individually confi
 *Balance defence and wear.*
 - **Armour strength:** scale armour protection
 - **Armour durability:** change durability loss
+- **Armour swapping** (`disable-armour-swapping`) prevents right-clicking armour or elytra from replacing worn equipment. Players can still fill empty slots and change gear in their inventory. The module is disabled by default.
 
 #### 🛡 Swords & Shields
 *Control block and sweep behaviour.*
