@@ -25,7 +25,6 @@ import kernitus.plugin.OldCombatMechanics.utilities.damage.WeaponDamages
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.getPlayerData
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.setPlayerData
-import kotlinx.coroutines.delay
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Location
@@ -116,10 +115,6 @@ class OldCriticalHitsIntegrationTest :
                 it.isAccessible = true
                 it.invoke(handle, onGround)
             }
-        }
-
-        suspend fun delayTicks(ticks: Long) {
-            delay(ticks * 50L)
         }
 
         fun prepareWeapon(item: ItemStack) {
@@ -330,6 +325,7 @@ class OldCriticalHitsIntegrationTest :
                 }
 
             try {
+                var ageBeforeEquip = 0
                 runSync {
                     val world = checkNotNull(Bukkit.getWorld("world"))
                     val victimLocation = Location(world, 1.2, 100.0, 0.0)
@@ -356,14 +352,10 @@ class OldCriticalHitsIntegrationTest :
                         }
                     }
 
+                    ageBeforeEquip = attacker.ticksLived
                     equip(attacker, weapon)
                 }
-                delayTicks(if (nativeMultiplier != null) 25 else 1)
-                if (isLegacy) {
-                    // Vanilla 1.12 applies attack cooldown scaling before the Bukkit damage event fires.
-                    // Give the fake player a short warmup so the baseline (non-critical) hit is not under-scaled.
-                    delayTicks(6)
-                }
+                awaitAttackRecharge(testPlugin, attacker, ageBeforeEquip)
                 val base = Location(attacker.world, 0.0, 100.0, 0.0)
                 runSync {
                     if (nativeMultiplier != null) {
@@ -390,7 +382,7 @@ class OldCriticalHitsIntegrationTest :
                         attacker.fallDistance = 2f
                         setOnGround(attacker, false)
                     }
-                    delayTicks(1)
+                    awaitServerTick(testPlugin)
                     runSync {
                         attacker.isSprinting = sprinting
                         attacker.velocity = Vector(0.0, -0.1, 0.0)
@@ -408,6 +400,7 @@ class OldCriticalHitsIntegrationTest :
                                 .normalize()
                         loc.direction = dir
                         attacker.teleport(loc)
+                        attacker.isSprinting shouldBe sprinting
                         testPlugin.logger.info(
                             "Critical pre-attack: fallDistance=${attacker.fallDistance} " +
                                 "onGround=${attacker.isOnGround}",
@@ -436,13 +429,12 @@ class OldCriticalHitsIntegrationTest :
                         attack()
                     }
                 }
-                delayTicks(4)
                 events.firstOrNull()?.damage?.let {
                     if (nativeMultiplier != null) {
                         val nativeEvent = ocmEvents.firstOrNull() ?: error("Expected OCM event for native attack")
                         val expected =
                             (NewWeaponDamage.getDamageOrNull(weapon.type) ?: error("Unknown weapon")) *
-                                (if (critical) nativeMultiplier else 1.0)
+                                (if (critical && !sprinting) nativeMultiplier else 1.0)
                         withClue("Native attack damage before OCM recalculation") {
                             nativeEvent.rawDamage shouldBe (expected plusOrMinus 0.001)
                         }
@@ -465,7 +457,6 @@ class OldCriticalHitsIntegrationTest :
                         val base = WeaponDamages.getDamage(weapon.type).takeIf { it > 0 } ?: 1.0
                         victim.damage(base, attacker)
                     }
-                    delayTicks(4)
                     events.firstOrNull()?.damage?.let { return it }
                     val healthDelta = (victim.maxHealth - victim.health).toDouble()
                     if (healthDelta > 0.0) return healthDelta
@@ -529,6 +520,34 @@ class OldCriticalHitsIntegrationTest :
         afterSpec {
             runSync {
                 fakeAttacker.removePlayer()
+            }
+        }
+
+        test("native sprinting critical hits respect the configured setting") {
+            withConfig {
+                val weapon = checkNotNull(XMaterial.IRON_AXE.parseItem())
+                val nativeMultiplier = ServerCriticalMultiplier.get(attacker.world)
+                ocm.config.set("old-critical-hits.multiplier", 1.25)
+                ocm.config.set("old-tool-damage.damages.IRON_AXE", 4.5)
+                WeaponDamages.initialise(ocm)
+                toolDamageModule.reload()
+
+                suspend fun fallingHit(sprinting: Boolean) =
+                    hitAndCaptureDamage(
+                        weapon,
+                        critical = true,
+                        sprinting = sprinting,
+                        nativeMultiplier = nativeMultiplier,
+                    )
+
+                ocm.config.set("old-critical-hits.allow-sprinting", false)
+                criticalModule.reload()
+                fallingHit(sprinting = true) shouldBe (4.5 plusOrMinus 0.001)
+                fallingHit(sprinting = false) shouldBe (5.625 plusOrMinus 0.001)
+
+                ocm.config.set("old-critical-hits.allow-sprinting", true)
+                criticalModule.reload()
+                fallingHit(sprinting = true) shouldBe (5.625 plusOrMinus 0.001)
             }
         }
 

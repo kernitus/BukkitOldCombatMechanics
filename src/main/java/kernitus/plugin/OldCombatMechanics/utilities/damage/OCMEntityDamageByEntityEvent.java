@@ -205,6 +205,7 @@ public class OCMEntityDamageByEntityEvent extends Event implements Cancellable {
     if (damager instanceof HumanEntity) {
       attackStrength = DamageUtils.getAttackCooldown.apply((HumanEntity) damager, 0.5F);
     }
+    if (livingDamager instanceof Player) wasSprinting = ((Player) livingDamager).isSprinting();
 
     debug(livingDamager, "Mob: " + mobEnchantmentsDamage + " Sharpness: " + sharpnessDamage);
 

@@ -8,6 +8,7 @@ package kernitus.plugin.OldCombatMechanics.module;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.DamageUtils;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.OCMEntityDamageByEntityEvent;
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.HumanEntity;
 import org.bukkit.event.EventHandler;
 
@@ -23,8 +24,10 @@ public class ModuleOldCriticalHits extends OCMModule {
 
   @Override
   public void reload() {
-    allowSprinting = module().getBoolean("allowSprinting", true);
-    multiplier = module().getDouble("multiplier", 1.5);
+    final ConfigurationSection settings = module();
+    allowSprinting =
+        settings.getBoolean("allow-sprinting", settings.getBoolean("allowSprinting", true));
+    multiplier = settings.getDouble("multiplier", 1.5);
   }
 
   @EventHandler
