@@ -5,6 +5,9 @@
  */
 package kernitus.plugin.OldCombatMechanics
 
+import com.cryptomorin.xseries.XEnchantment
+import com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent
+import com.destroystokyo.paper.event.server.ServerTickEndEvent
 import com.sun.management.ThreadMXBean
 import io.kotest.assertions.withClue
 import io.kotest.common.ExperimentalKotest
@@ -17,11 +20,13 @@ import kernitus.plugin.OldCombatMechanics.utilities.Config
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerModuleOverrides
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.entity.Arrow
+import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Player
 import org.bukkit.entity.Projectile
 import org.bukkit.entity.Snowball
@@ -30,6 +35,7 @@ import org.bukkit.event.Event
 import org.bukkit.event.EventPriority
 import org.bukkit.event.HandlerList
 import org.bukkit.event.Listener
+import org.bukkit.event.entity.EntityDamageByEntityEvent
 import org.bukkit.event.entity.EntityShootBowEvent
 import org.bukkit.event.entity.ProjectileLaunchEvent
 import org.bukkit.inventory.ItemStack
@@ -37,6 +43,7 @@ import org.bukkit.plugin.java.JavaPlugin
 import org.bukkit.util.Vector
 import java.io.File
 import java.lang.management.ManagementFactory
+import kotlin.coroutines.resume
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -139,10 +146,8 @@ class ProjectileLaunchFidelityIntegrationTest :
         fun nativeMotion(): Vector {
             val handle = player.javaClass.getMethod("getHandle").invoke(player)
             val getter =
-                handle.javaClass.methods.first {
-                    it.parameterCount == 0 &&
-                        it.name in setOf("getKnownMovement", "dd")
-                }
+                handle.javaClass.methods.firstOrNull { it.parameterCount == 0 && it.name == "getKnownMovement" }
+                    ?: return player.velocity
             val value = getter.invoke(handle)
             val names =
                 if (value.javaClass.fields.any { it.name == "x" }) {
@@ -168,10 +173,7 @@ class ProjectileLaunchFidelityIntegrationTest :
             return misc to misc.javaClass.getField("disableRelativeProjectileVelocity")
         }
 
-        suspend fun moveThroughConnection(
-            grounded: Boolean,
-            settle: Boolean = true,
-        ) {
+        fun movementSender(): (Vector, Boolean) -> Unit {
             val handle = player.javaClass.getMethod("getHandle").invoke(player)
             val connection = fake.getConnection(handle)
             val mapped = connection.javaClass.methods.any { it.name == "handleMovePlayer" }
@@ -185,23 +187,20 @@ class ProjectileLaunchFidelityIntegrationTest :
                         .newInstance(),
                 )
             }
-            // End the previous client tick before sending another position on the same connection.
-            connection.javaClass.methods.firstOrNull { it.name == "handleClientTickEnd" }?.let { tickEnd ->
-                tickEnd.invoke(
-                    connection,
-                    tickEnd.parameterTypes
-                        .single()
-                        .getField("INSTANCE")
-                        .get(null),
-                )
-            }
+            val tickEnd = connection.javaClass.methods.firstOrNull { it.name == "handleClientTickEnd" }
+            val tickEndPacket =
+                tickEnd
+                    ?.parameterTypes
+                    ?.single()
+                    ?.getField("INSTANCE")
+                    ?.get(null)
+            // On versioned Paper the teleport ID follows the pending location, ahead of the other counters.
             val teleport =
-                connection.javaClass
-                    .getDeclaredField(if (mapped) "awaitingTeleport" else "D")
-                    .apply {
-                        isAccessible =
-                            true
-                    }.getInt(connection)
+                (if (mapped) sequenceOf("awaitingTeleport") else sequenceOf("C", "D", "E"))
+                    .map { connection.javaClass.getDeclaredField(it) }
+                    .first { it.type == Int::class.javaPrimitiveType }
+                    .apply { isAccessible = true }
+                    .getInt(connection)
             val ackType =
                 Class.forName(
                     "net.minecraft.network.protocol.game." +
@@ -229,7 +228,6 @@ class ProjectileLaunchFidelityIntegrationTest :
                         arrayOf(ackType),
                     )
                 }.invoke(connection, ack)
-            if (settle) delay(100)
             val packetType =
                 Class.forName(
                     "net.minecraft.network.protocol.game." +
@@ -243,31 +241,46 @@ class ProjectileLaunchFidelityIntegrationTest :
                 packetType.constructors.single {
                     it.parameterTypes.first() == Double::class.javaPrimitiveType
                 }
-            val before = player.location
-            val destination = before.clone().add(0.3, if (grounded) 0.0 else 0.25, 0.1)
-            val arguments =
-                mutableListOf<Any>(
-                    destination.x,
-                    destination.y,
-                    destination.z,
-                    destination.yaw,
-                    destination.pitch,
-                    grounded,
-                )
-            if (constructor.parameterCount == 7) arguments.add(false)
-            val packet = constructor.newInstance(*arguments.toTypedArray())
+            val move =
+                connection.javaClass.methods.single {
+                    it.parameterTypes.contentEquals(
+                        arrayOf(packetType.superclass),
+                    )
+                }
+            return { displacement, grounded ->
+                // End the previous client tick before sending another position on the same connection.
+                tickEnd?.invoke(connection, tickEndPacket)
+                val destination = player.location.add(displacement)
+                val arguments =
+                    mutableListOf<Any>(
+                        destination.x,
+                        destination.y,
+                        destination.z,
+                        destination.yaw,
+                        destination.pitch,
+                        grounded,
+                    )
+                if (constructor.parameterCount == 7) arguments.add(false)
+                move.invoke(connection, constructor.newInstance(*arguments.toTypedArray()))
+                assertVector(player.location.toVector(), destination.toVector(), 1e-6)
+                player.isOnGround shouldBe grounded
+            }
+        }
+
+        suspend fun moveThroughConnection(
+            grounded: Boolean,
+            settle: Boolean = true,
+        ) {
+            val move = movementSender()
+            if (settle) delay(100)
             player.velocity = Vector(0.7, 0.3, -0.2)
-            connection.javaClass.methods
-                .single {
-                    it.parameterTypes.contentEquals(arrayOf(packetType.superclass))
-                }.invoke(connection, packet)
-            assertVector(player.location.toVector(), destination.toVector(), 1e-6)
-            if (mapped) {
+            move(Vector(0.3, if (grounded) 0.0 else 0.25, 0.1), grounded)
+            val handle = player.javaClass.getMethod("getHandle").invoke(player)
+            if (handle.javaClass.methods.any { it.name == "getKnownMovement" }) {
                 // This checks real packet bookkeeping; setVelocity alone cannot populate known movement.
                 (nativeMotion().distance(player.velocity) > 0.1) shouldBe true
                 (nativeMotion().lengthSquared() > 0.001) shouldBe true
             }
-            player.isOnGround shouldBe grounded
         }
 
         beforeTest {
@@ -313,7 +326,14 @@ class ProjectileLaunchFidelityIntegrationTest :
                 if (event.entity == player) {
                     incoming = event.projectile.velocity.clone()
                     incomingPosition = event.projectile.location.toVector()
-                    force = event.force.toDouble()
+                    // Derive expected draw from actual use ticks independently of the event's force units.
+                    force =
+                        if (modern) {
+                            val charge = player.handRaisedTime / 20.0
+                            ((charge * charge + 2 * charge) / 3).coerceAtMost(1.0)
+                        } else {
+                            event.force.toDouble()
+                        }
                 }
             }
         }
@@ -643,6 +663,119 @@ class ProjectileLaunchFidelityIntegrationTest :
                     } else {
                         assertVector(arrow.velocity, checkNotNull(incoming))
                     }
+                }
+            }
+        }
+
+        val bowBoostFixture =
+            modern &&
+                LivingEntity::class.java.methods.any { it.name == "getItemUseRemainingTime" } &&
+                Projectile::class.java.methods.any { it.name == "hasLeftShooter" }
+        for (case in listOf("disabled", "enabled", "combined", "combined disabled", "combined edited", "cancelled")) {
+            test("running bow boost $case").config(
+                enabledOrReasonIf = {
+                    Enabled(
+                        bowBoostFixture,
+                        "Requires Paper active-item timing and shooter collision APIs",
+                    )
+                },
+            ) {
+                suspend fun nextTick() {
+                    suspendCancellableCoroutine<Unit> { continuation ->
+                        Bukkit.getScheduler().runTaskLater(plugin, Runnable { continuation.resume(Unit) }, 1L)
+                    }
+                }
+
+                val enabled = !case.endsWith("disabled")
+                ocm.config.set("projectile-launch.bow-boost", enabled)
+                val expectHit = enabled && case != "cancelled"
+                configure(if (case.startsWith("combined")) all else listOf(relative))
+                player.gameMode = GameMode.SURVIVAL
+                player.isInvulnerable = false
+                player.noDamageTicks = 0
+                player.isSprinting = true
+                player.setGravity(false)
+                player.velocity = Vector()
+                player.teleport(Location(player.world, 8.0, 180.0, 8.0, 0f, 0f))
+                val move = movementSender()
+                player.inventory.setItem(9, ItemStack(Material.ARROW))
+                useProjectileItem(player, Material.BOW) { bow ->
+                    bow.addUnsafeEnchantment(checkNotNull(XEnchantment.PUNCH.getEnchant()), 1)
+                }
+                val startingUseTime = player.itemUseRemainingTime
+                check(startingUseTime > 3) { "Native bow use did not start" }
+                val healthBefore = player.health
+                // Supply the client side of a forward sprint jump. The server owns arrow flight.
+                val step = Vector(0.0, 0.42, 0.48)
+
+                fun advance() {
+                    move(step, false)
+                    step.y = (step.y - 0.08) * 0.98
+                    step.z = step.z * 0.91 + 0.026
+                }
+
+                do {
+                    nextTick()
+                    advance()
+                } while (startingUseTime - player.itemUseRemainingTime < 3)
+                (startingUseTime - player.itemUseRemainingTime) shouldBe 3
+                if (case == "combined edited") {
+                    // Simulate a plugin registered before OCM changing the native velocity.
+                    val handlers = EntityShootBowEvent.getHandlerList()
+                    val prior = handlers.registeredListeners.filter { it.priority == EventPriority.LOWEST }
+                    prior.forEach { handlers.unregister(it) }
+                    try {
+                        listen(EntityShootBowEvent::class.java, EventPriority.LOWEST) { raw ->
+                            val projectile = (raw as EntityShootBowEvent).projectile
+                            projectile.velocity = projectile.velocity.multiply(1.1)
+                        }
+                    } finally {
+                        handlers.registerAll(prior)
+                    }
+                }
+                releaseProjectileItem(player)
+                val arrow = nativeTestProjectiles(player).filterIsInstance<Arrow>().single()
+                entities.add(arrow)
+                arrow.velocity.z shouldBe (0.3225 plusOrMinus 0.02)
+
+                // Sample after native flight, before the next scheduler pass can change eligibility.
+                val eligibility = mutableListOf<Boolean>()
+                listen(ServerTickEndEvent::class.java, EventPriority.MONITOR) {
+                    if (arrow.ticksLived in 1..5) eligibility.add(arrow.hasLeftShooter())
+                }
+                var hits = 0
+                var impulse = Vector()
+                val punch =
+                    arrow.velocity
+                        .setY(0.0)
+                        .normalize()
+                        .multiply(0.6)
+                listen(EntityDamageByEntityEvent::class.java, EventPriority.HIGH) { event ->
+                    val hit = event as EntityDamageByEntityEvent
+                    if (hit.damager == arrow && hit.entity == player) {
+                        hits++
+                        if (case == "cancelled") hit.isCancelled = true
+                    }
+                }
+                listen(EntityRemoveFromWorldEvent::class.java, EventPriority.MONITOR) { event ->
+                    if ((event as EntityRemoveFromWorldEvent).entity == arrow) impulse = player.velocity
+                }
+                while (!arrow.isDead && arrow.ticksLived < 10) {
+                    nextTick()
+                    if (!arrow.isDead) advance()
+                }
+                if (!arrow.isDead) remove(arrow)
+                eligibility shouldBe listOf(false, false, false, false, enabled)
+                hits shouldBe if (enabled) 1 else 0
+                (player.health < healthBefore) shouldBe expectHit
+                if (expectHit) {
+                    // Older servers can choose any horizontal base direction when shooter and victim coincide.
+                    // Punch I still adds 0.6 along the arrow and 0.1 vertically to the airborne player.
+                    (impulse.z > 0) shouldBe true
+                    impulse.y shouldBe (0.1 plusOrMinus 1e-6)
+                    impulse.setY(0.0).subtract(punch).length() shouldBe (0.4 plusOrMinus 1e-5)
+                } else {
+                    impulse shouldBe Vector()
                 }
             }
         }

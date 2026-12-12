@@ -12,6 +12,7 @@
 - `ProjectileInsertion` shares detected modern section insertion and legacy Paper post-add safeguards. Finish the move before launch completes where supported to avoid section movement guards and chunk-boundary removal. Cache native handles per Craft wrapper and inspect actual returned handle classes because covariant bridge methods can declare interface return types.
 - The next-tick relative offset fallback preserves travelled distance but approximates the first collision. Stop its task once pending work is empty, including after late cancellation.
 - Use one age-aware task for custom splash potion gravity. Keep native drag and tick order, including the first native tick.
+- Opt-in bow boosting requires a native main-hand bow launch by an unmounted player with `relative-projectile-velocity` enabled and a successful movement correction. Use Paper's public shooter collision API on the arrow's owning region after four flight ticks. Keep native collision, damage, Punch and cancellation, and preserve native shooter collision when the API is unavailable.
 
 ## Pearl cooldowns
 

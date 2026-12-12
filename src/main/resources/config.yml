@@ -44,6 +44,7 @@ disabled_modules:
   # Unsupported insertion hooks use a next-tick relative offset, approximating the first collision.
   - "projectile-shoot-offset"
   # Removes inherited shooter motion for each eligible launch without changing Paper world settings.
+  # For 1.8-style bow boosting, enable this module and set projectile-launch.bow-boost to true below.
   - "relative-projectile-velocity"
   # The enabled old-potion-throwing module owns splash launches instead of all three generic modules.
   # Missing native attribution leaves launches unchanged; missing movement access leaves velocity unchanged.
@@ -56,6 +57,15 @@ projectile-launch:
   # this does not turn other weapons or plugin-created projectiles into native bow launches.
   # Unknown materials are ignored with a warning. Changes take effect on OCM reload.
   custom-bows: []
+  # Restores 1.8-style bow boosting. While sprinting, fire a lightly charged Punch bow
+  # straight ahead and run into your own arrow to gain speed.
+  # To enable it, move relative-projectile-velocity from disabled_modules to the player's
+  # modeset or always_enabled_modules, set bow-boost to true, then run /ocm reload.
+  # Both settings are off by default. Only unmounted players using a main-hand bow qualify.
+  # Arrows can hit the shooter from the fifth tick of flight. Servers without Paper's
+  # shooter collision API keep vanilla behaviour. Normal damage and Punch still apply,
+  # and other plugins can cancel the hit.
+  bow-boost: false
 
 modesets:
   # Modesets are lists of modules that are enabled for a player in that mode.

@@ -18,8 +18,7 @@ internal class NativeLaunchMovement(
 ) {
     private data class Access(
         val handle: Method,
-        val movement: Method,
-        val grounded: Method,
+        val movement: Method?,
         val axes: List<Field>,
         val worldHandle: Method,
         val config: Method,
@@ -39,12 +38,17 @@ internal class NativeLaunchMovement(
             val a = access ?: inspect(player).also { access = it }
             val nativeWorld = a.worldHandle.invoke(player.world)
             if (a.disabled.getBoolean(a.misc.get(a.config.invoke(nativeWorld)))) return Vector()
-            val handle = a.handle.invoke(player)
-            val movement = a.movement.invoke(handle)
-            val values = a.axes.map { it.getDouble(movement) }
-            // Paper 1.21.11 Projectile.shootFromRotation zeros the whole vector for any NaN component.
-            if (values.any { it.isNaN() }) return Vector()
-            Vector(values[0], if (a.grounded.invoke(handle) as Boolean) 0.0 else values[1], values[2])
+            // Before getKnownMovement, shootFromRotation used the same delta as Bukkit.
+            val velocity =
+                if (a.movement == null) {
+                    player.velocity
+                } else {
+                    val movement = a.movement.invoke(a.handle.invoke(player))
+                    Vector(a.axes[0].getDouble(movement), a.axes[1].getDouble(movement), a.axes[2].getDouble(movement))
+                }
+            if (velocity.x.isNaN() || velocity.y.isNaN() || velocity.z.isNaN()) return Vector()
+            if (player.isOnGround) velocity.y = 0.0
+            velocity
         } catch (failure: ReflectiveOperationException) {
             fail(failure)
         } catch (failure: IllegalStateException) {
@@ -63,18 +67,17 @@ internal class NativeLaunchMovement(
     private fun inspect(player: Player): Access {
         val handle = checkNotNull(Reflector.getMethod(player.javaClass, "getHandle", 0))
         val type = handle.invoke(player).javaClass
-        // Paper 1.21.11 Entity.getKnownMovement; Paper 1.19.2 IProjectile uses Entity.dd.
-        val movement =
-            checkNotNull(Reflector.getMethod(type, "getKnownMovement", 0) ?: Reflector.getMethod(type, "dd", 0))
-        val grounded = checkNotNull(Reflector.getMethod(type, "onGround", 0) ?: Reflector.getMethod(type, "aw", 0))
-        val vector = movement.returnType
+        val movement = Reflector.getMethod(type, "getKnownMovement", 0)
         val axes =
-            (if (vector.fields.any { it.name == "x" }) listOf("x", "y", "z") else listOf("c", "d", "e"))
-                .map { vector.getField(it) }
+            movement
+                ?.returnType
+                ?.let { vector ->
+                    listOf("x", "y", "z").map { vector.getField(it) }
+                }.orEmpty()
         val worldHandle = checkNotNull(Reflector.getMethod(player.world.javaClass, "getHandle", 0))
         val config = checkNotNull(Reflector.getMethod(worldHandle.invoke(player.world).javaClass, "paperConfig", 0))
         val misc = config.returnType.getField("misc")
         val disabled = misc.type.getField("disableRelativeProjectileVelocity")
-        return Access(handle, movement, grounded, axes, worldHandle, config, misc, disabled)
+        return Access(handle, movement, axes, worldHandle, config, misc, disabled)
     }
 }

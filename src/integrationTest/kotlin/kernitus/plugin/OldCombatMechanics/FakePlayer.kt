@@ -10,6 +10,7 @@ import com.mojang.authlib.GameProfile
 import io.netty.channel.ChannelInboundHandlerAdapter
 import io.netty.channel.ChannelOutboundHandlerAdapter
 import io.netty.channel.embedded.EmbeddedChannel
+import io.netty.util.AttributeKey
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
@@ -226,6 +227,8 @@ class FakePlayer(
         val addressField = Reflector.getField(connectionClass, addressFieldName)
         addressField.set(connection, remoteAddress)
 
+        setupPlayCodecAttributes(connectionClass, packetFlowClass, embeddedChannel)
+
         // Create a new ServerGamePacketListenerImpl instance (constructor signature varies by version)
         val serverPlayerClass = serverPlayer.javaClass
         val minecraftServerClass = getNMSClass("net.minecraft.server.MinecraftServer")
@@ -259,6 +262,28 @@ class FakePlayer(
             ) ?: Reflector.getMethodAssignable(connectionClass, "setListener", listenerInstance.javaClass)
         if (setListenerMethod != null) {
             Reflector.invokeMethod<Any>(setListenerMethod, connection, listenerInstance)
+        }
+    }
+
+    private fun setupPlayCodecAttributes(
+        connectionClass: Class<*>,
+        packetFlowClass: Class<*>,
+        channel: EmbeddedChannel,
+    ) {
+        // The 1.20.4 listener constructor validates the channel's play protocol immediately.
+        val serverboundKey = reflectionRemapper.remapFieldName(connectionClass, "ATTRIBUTE_SERVERBOUND_PROTOCOL")
+        if (connectionClass.fields.none { it.name == serverboundKey }) return
+        val protocolClass = getNMSClass("net.minecraft.network.ConnectionProtocol")
+        val play = Reflector.getEnumConstant(protocolClass, "PLAY")
+        val codecName = reflectionRemapper.remapMethodName(protocolClass, "codec", packetFlowClass)
+        val codec = protocolClass.getMethod(codecName, packetFlowClass)
+        for (direction in listOf("SERVERBOUND", "CLIENTBOUND")) {
+            val flow = Reflector.getEnumConstant(packetFlowClass, direction)
+            val keyName = reflectionRemapper.remapFieldName(connectionClass, "ATTRIBUTE_${direction}_PROTOCOL")
+
+            @Suppress("UNCHECKED_CAST")
+            val key = connectionClass.getField(keyName).get(null) as AttributeKey<Any>
+            channel.attr(key).set(codec.invoke(play, flow))
         }
     }
 
@@ -316,9 +341,14 @@ class FakePlayer(
         val getProfileMethod =
             Reflector.getMethod(serverPlayer.javaClass, getProfileName)
                 ?: Reflector.getMethod(serverPlayer.javaClass, "getGameProfile")
+                ?: Reflector.getMethod(serverPlayer.javaClass, GameProfile::class.java)
                 ?: throw NoSuchMethodException("getGameProfile not found in ${serverPlayer.javaClass.name}")
         val gameProfile = Reflector.invokeMethod<GameProfile>(getProfileMethod, serverPlayer)
 
+        // Earlier listener cookies take just the profile, without a transfer flag.
+        Reflector.getMethod(cookieClass, cookieClass, "GameProfile")?.let {
+            return Reflector.invokeMethod(it, null, gameProfile)
+        }
         val remappedName =
             reflectionRemapper.remapMethodName(
                 cookieClass,
@@ -682,10 +712,20 @@ class FakePlayer(
 
             val connection = getConnection(entityPlayer)
 
-            val sendMethodName = reflectionRemapper.remapMethodName(connection.javaClass, "send", packetClass)
-            val sendMethod = connection.javaClass.getMethod(sendMethodName, packetClass)
+            val sendMethod = connectionMethod(connection, "send", packetClass)
             sendMethod.invoke(connection, packet)
         }
+    }
+
+    // Paper moved send and disconnect to the common packet listener superclass.
+    private fun connectionMethod(
+        connection: Any,
+        name: String,
+        parameter: Class<*>,
+    ): Method {
+        val type = connection.javaClass
+        val owner = if (type.superclass.simpleName == "ServerCommonPacketListenerImpl") type.superclass else type
+        return type.getMethod(reflectionRemapper.remapMethodName(owner, name, parameter), parameter)
     }
 
     fun getConnection(serverPlayer: Any): Any {
@@ -739,14 +779,8 @@ class FakePlayer(
 
         // Close the connection properly
         val connection = getConnection(serverPlayer)
-        val disconnectMethodName =
-            reflectionRemapper.remapMethodName(
-                connection.javaClass,
-                "disconnect",
-                getNMSClass("net.minecraft.network.chat.Component"),
-            )
         val disconnectMethod =
-            connection.javaClass.getMethod(disconnectMethodName, getNMSClass("net.minecraft.network.chat.Component"))
+            connectionMethod(connection, "disconnect", getNMSClass("net.minecraft.network.chat.Component"))
         val quitMessageNoColour = "$name left the game"
         val disconnectMessage = getNMSComponent(quitMessageNoColour)
         disconnectMethod.invoke(connection, disconnectMessage)

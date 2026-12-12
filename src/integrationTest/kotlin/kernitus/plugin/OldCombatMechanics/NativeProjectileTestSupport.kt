@@ -184,9 +184,10 @@ internal fun constructedHookHit(
 internal fun releaseProjectileItem(player: Player) {
     val handle = player.javaClass.getMethod("getHandle").invoke(player)
     val release =
-        listOf("releaseUsingItem", "clearActiveItem", "eY").firstNotNullOfOrNull { name ->
+        listOf("releaseUsingItem", "clearActiveItem", "eY", "fj", "fs").firstNotNullOfOrNull { name ->
             kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
                 .getMethod(handle.javaClass, name, 0)
+                ?.takeIf { it.returnType == Void.TYPE }
         } ?: error("No native active-item release method on ${handle.javaClass.name}")
     val listener = object : Listener {}
     Bukkit.getPluginManager().registerEvent(

@@ -94,6 +94,7 @@ Features are grouped in `module`s as listed below, and can be individually confi
 - **Fishing knockback:** fishing-rod knockback
 - **Fishing rod velocity:** pull speed
 - **Projectile knockback:** arrows and other projectiles
+- **Bow boosting** lets unmounted players run into a short shot from their own main-hand Punch bow. Enable `relative-projectile-velocity` for those players and set `projectile-launch.bow-boost` to `true` in `config.yml`, then run `/ocm reload`. The option is off by default and requires Paper's shooter collision API. Native collision, damage and Punch still apply, and plugins can cancel the hit.
 
 #### 🧙 Gapples & Potions
 *Change consumable power.*

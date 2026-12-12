@@ -14,6 +14,7 @@ import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.entity.AbstractArrow
 import org.bukkit.entity.Player
 import org.bukkit.entity.Projectile
 import org.bukkit.event.Cancellable
@@ -28,8 +29,12 @@ import org.bukkit.util.Vector
 import java.util.Collections
 import java.util.Random
 import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
+
+private const val BOW_BOOST_FLIGHT_TICKS = 4
 
 /** Coordinates independent corrections at the native post-shoot, pre-insertion boundary. */
 class ProjectileLaunchCoordinator(
@@ -59,14 +64,18 @@ class ProjectileLaunchCoordinator(
     private val random = Random()
     private var throwableAttribution = true
     private var reportedAbsence = false
+    private val bowBoostUnavailable = AtomicBoolean()
+
+    @Volatile
+    private var bowBoost = false
 
     @Volatile
     private var customBows = emptySet<Material>()
 
     init {
-        reloadCustomBows()
+        reloadLaunchSettings()
         offset.reloadLaunchState = {
-            reloadCustomBows()
+            reloadLaunchSettings()
             insertion.clear()
             corrected.clear()
             launches.clear()
@@ -125,9 +134,11 @@ class ProjectileLaunchCoordinator(
         }
     }
 
-    private fun reloadCustomBows() {
+    private fun reloadLaunchSettings() {
+        val config = plugin.config
+        bowBoost = config.getBoolean("projectile-launch.bow-boost")
         customBows =
-            plugin.config
+            config
                 .getStringList("projectile-launch.custom-bows")
                 .mapNotNull { name ->
                     Material.matchMaterial(name.trim()).also {
@@ -204,8 +215,9 @@ class ProjectileLaunchCoordinator(
     ): Launch {
         // Native shootFromRotation has already run. Preserve its movement, ground state and Paper switch
         // at the first attributed callback, before later listeners can change the shooter or world.
+        val changeTrajectory = trajectory.isEnabled(player)
         val inherited =
-            if (trajectory.isEnabled(player) || relative.isEnabled(player)) {
+            if (changeTrajectory || relative.isEnabled(player)) {
                 movement.inherited(player)?.clone()
             } else {
                 null
@@ -213,8 +225,31 @@ class ProjectileLaunchCoordinator(
         val origin = player.location
         val yaw = Math.toRadians(origin.yaw.toDouble())
         origin.add(-cos(yaw) * 0.16, (if (player.isSneaking) 1.54 else 1.62) - 0.1, -sin(yaw) * 0.16)
-        // Changes made before this first observer cannot be distinguished from native launch state.
-        return Launch(projectile, player, material, force, inherited, origin)
+        val draw =
+            if (material == Material.BOW && changeTrajectory &&
+                inherited != null
+            ) {
+                bowDraw(player, force)
+            } else {
+                force
+            }
+        return Launch(projectile, player, material, draw, inherited, origin)
+    }
+
+    // Some Paper builds report speed (three times the vanilla draw) as event force.
+    // Identify that exact value from use ticks, independently of other plugins' velocity edits.
+    private fun bowDraw(
+        player: Player,
+        force: Double,
+    ): Double {
+        val charge =
+            try {
+                player.handRaisedTime / 20.0
+            } catch (_: NoSuchMethodError) {
+                return force
+            }
+        val speed = (charge * charge + 2 * charge).coerceAtMost(3.0)
+        return if (abs(force - speed) < 1e-6) force / 3.0 else force
     }
 
     private fun matches(
@@ -251,6 +286,57 @@ class ProjectileLaunchCoordinator(
         }
         if (changeOffset) {
             insertion.position(projectile, launch.origin.clone())
+        }
+        if (bowBoost && removeMovement && inherited != null && material == Material.BOW && !bowBoostUnavailable.get() &&
+            !player.isInsideVehicle && player.passengers.isEmpty()
+        ) {
+            val eligibleAge = projectile.ticksLived + BOW_BOOST_FLIGHT_TICKS
+            RegionTasks.later(
+                plugin,
+                projectile,
+                { allowBowBoost(projectile, player, eligibleAge, true) },
+                BOW_BOOST_FLIGHT_TICKS.toLong(),
+            )
+        }
+    }
+
+    private fun allowBowBoost(
+        projectile: Projectile,
+        player: Player,
+        eligibleAge: Int,
+        deferOnce: Boolean,
+    ) {
+        if (!bowBoost || bowBoostUnavailable.get() || !plugin.isEnabled || !corrected.contains(projectile) ||
+            !projectile.isValid || projectile.isOnGround || !RegionTasks.owns(player) || !player.isValid ||
+            player.world != projectile.world || projectile.shooter != player || !relative.isEnabled(player) ||
+            player.isInsideVehicle || player.passengers.isNotEmpty()
+        ) {
+            return
+        }
+
+        val age = projectile.ticksLived
+        if (age < eligibleAge) {
+            if (deferOnce && age == eligibleAge - 1) {
+                RegionTasks.later(plugin, projectile, { allowBowBoost(projectile, player, eligibleAge, false) }, 1)
+            }
+            return
+        }
+        // Legacy arrows could hit their shooter on the fifth flight tick.
+        try {
+            if (!projectile.hasLeftShooter() && projectile is AbstractArrow && !projectile.isInBlock) {
+                projectile.setHasLeftShooter(true)
+            }
+        } catch (failure: LinkageError) {
+            if (failure !is NoSuchMethodError && failure !is AbstractMethodError &&
+                !(failure is NoClassDefFoundError && failure.message == "org/bukkit/entity/AbstractArrow")
+            ) {
+                throw failure
+            }
+            if (bowBoostUnavailable.compareAndSet(false, true)) {
+                plugin.logger.warning(
+                    "Bow boosting requires Paper's arrow collision APIs. Keeping native shooter collision.",
+                )
+            }
         }
     }
 

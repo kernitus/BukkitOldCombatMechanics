@@ -92,12 +92,15 @@ class ArrowKnockbackFidelityIntegrationTest :
             enabled: Boolean,
             projectile: Boolean = false,
             resistance: Boolean = false,
+            bowBoost: Boolean = false,
         ) {
             val modules =
                 listOfNotNull(
                     if (enabled) "old-player-knockback" else null,
                     if (projectile) "projectile-knockback" else null,
+                    if (bowBoost) "relative-projectile-velocity" else null,
                 )
+            ocm.config.set("projectile-launch.bow-boost", bowBoost)
             ocm.config.set("always_enabled_modules", modules)
             ocm.config.set("disabled_modules", ModuleLoader.getConfigurableModuleNames().filterNot { it in modules })
             ocm.config.set("modesets", mapOf("test" to emptyList<String>()))
@@ -170,13 +173,14 @@ class ArrowKnockbackFidelityIntegrationTest :
             foreign: Vector = Vector(),
             collision: (Projectile) -> Unit = {},
             afterNative: () -> Unit = {},
+            chargeTicks: Long = 25,
             prepareArrow: (Projectile) -> Unit = {},
         ): Shot {
             shooter.inventory.setItem(9, ItemStack(ammunition, 64))
             useProjectileItem(shooter, Material.BOW) { item ->
                 if (punch > 0) item.addUnsafeEnchantment(checkNotNull(XEnchantment.PUNCH.getEnchant()), punch)
             }
-            ticks(25)
+            ticks(chargeTicks)
             if (airborne) victim.teleport(victim.location.clone().add(0.0, 0.35, 0.0))
             releaseProjectileItem(shooter)
             val arrow = nativeTestProjectiles(shooter).single { it !in arrows }
@@ -519,6 +523,22 @@ class ArrowKnockbackFidelityIntegrationTest :
             value.clone().multiply(Vector(if (grounded) 0.546 else 0.91, 1.0, if (grounded) 0.546 else 0.91)).also {
                 it.y = (value.y - 0.08) * 0.98
             }
+
+        test("running bow boost preserves native hits against another player") {
+            configure(false, bowBoost = true)
+            lateinit var shotArrow: Projectile
+            val shot = shoot(0, chargeTicks = 7, prepareArrow = { shotArrow = it })
+            (shotArrow.ticksLived >= 5) shouldBe true
+            shot.hits shouldBe 1
+            // Depending on the server, base knockback follows the shooter or the incoming arrow.
+            val horizontal =
+                shot.after
+                    .clone()
+                    .subtract(shot.before.clone().multiply(0.5))
+                    .setY(0.0)
+            horizontal.length() shouldBe (0.4 plusOrMinus 2e-4)
+            (horizontal.z > 0) shouldBe true
+        }
 
         for (enabled in listOf(false, true)) {
             for (level in listOf(0, 1, 2)) {
