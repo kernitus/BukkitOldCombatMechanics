@@ -93,10 +93,6 @@ public class DefenceUtils {
     final EntityDamageEvent.DamageCause damageCause = event.getCause();
     final DamageTypeTags tags = DamageTypeTags.from(event);
 
-    final double armourPoints = getArmourPoints(damagedEntity);
-    // Make sure we don't go over 100% protection
-    final double armourReductionFactor = Math.min(1.0, armourPoints * REDUCTION_PER_ARMOUR_POINT);
-
     // applyArmorModifier() calculations from NMS
     // Apply armour damage reduction after hard hat (wearing helmet & hit by block)
     // and blocking reduction
@@ -118,6 +114,8 @@ public class DefenceUtils {
           damageCause == EntityDamageEvent.DamageCause.FIRE
               && (tags.getKey() == null || "minecraft:in_fire".equals(tags.getKey()));
       if (legacyDirectFire || !tags.matches("bypasses_armor", legacyBypass)) {
+        final double armourReductionFactor =
+            Math.min(1.0, getArmourPoints(damagedEntity) * REDUCTION_PER_ARMOUR_POINT);
         armourReduction = currentDamage * -armourReductionFactor;
       }
       damageModifiers.put(EntityDamageEvent.DamageModifier.ARMOR, armourReduction);

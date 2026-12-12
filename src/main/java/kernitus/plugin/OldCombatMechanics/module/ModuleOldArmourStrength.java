@@ -5,10 +5,10 @@
  */
 package kernitus.plugin.OldCombatMechanics.module;
 
-import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.Map;
-import java.util.stream.Collectors;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
+import kernitus.plugin.OldCombatMechanics.utilities.Config;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.DefenceUtils;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.event.EventHandler;
@@ -25,6 +25,10 @@ import org.bukkit.event.entity.EntityDamageEvent;
  */
 public class ModuleOldArmourStrength extends OCMModule {
   // Defence order is armour defence points -> resistance -> armour enchants -> absorption
+
+  @SuppressWarnings("deprecation")
+  private static final EntityDamageEvent.DamageModifier[] MODIFIERS =
+      EntityDamageEvent.DamageModifier.values();
 
   private volatile boolean randomness;
 
@@ -51,23 +55,24 @@ public class ModuleOldArmourStrength extends OCMModule {
     if (!isEnabled(damagedEntity)) return;
 
     final Map<EntityDamageEvent.DamageModifier, Double> damageModifiers =
-        Arrays.stream(EntityDamageEvent.DamageModifier.values())
-            .filter(e::isApplicable)
-            .collect(Collectors.toMap(m -> m, e::getDamage));
+        new EnumMap<>(EntityDamageEvent.DamageModifier.class);
+    for (EntityDamageEvent.DamageModifier modifier : MODIFIERS) {
+      if (e.isApplicable(modifier)) damageModifiers.put(modifier, e.getDamage(modifier));
+    }
 
     DefenceUtils.calculateDefenceDamageReduction(damagedEntity, damageModifiers, e, randomness);
 
     // Set the modifiers back to the event
     damageModifiers.forEach(e::setDamage);
 
-    debug("BASE: " + damageModifiers.get(EntityDamageEvent.DamageModifier.BASE));
-    debug("BLOCKING: " + damageModifiers.get(EntityDamageEvent.DamageModifier.BLOCKING));
-    debug("ARMOUR: " + damageModifiers.get(EntityDamageEvent.DamageModifier.ARMOR));
-    debug("RESISTANCE: " + damageModifiers.get(EntityDamageEvent.DamageModifier.RESISTANCE));
-    debug("ARMOUR ENCHS: " + damageModifiers.get(EntityDamageEvent.DamageModifier.MAGIC));
-    debug("ABSORPTION: " + damageModifiers.get(EntityDamageEvent.DamageModifier.ABSORPTION));
-
-    final double finalDamage = damageModifiers.values().stream().reduce(0.0, Double::sum);
-    debug("Final damage after defence calc: " + finalDamage);
+    if (Config.debugEnabled()) {
+      debug("BASE: " + damageModifiers.get(EntityDamageEvent.DamageModifier.BASE));
+      debug("BLOCKING: " + damageModifiers.get(EntityDamageEvent.DamageModifier.BLOCKING));
+      debug("ARMOUR: " + damageModifiers.get(EntityDamageEvent.DamageModifier.ARMOR));
+      debug("RESISTANCE: " + damageModifiers.get(EntityDamageEvent.DamageModifier.RESISTANCE));
+      debug("ARMOUR ENCHS: " + damageModifiers.get(EntityDamageEvent.DamageModifier.MAGIC));
+      debug("ABSORPTION: " + damageModifiers.get(EntityDamageEvent.DamageModifier.ABSORPTION));
+      debug("Final damage after defence calc: " + e.getFinalDamage());
+    }
   }
 }
