@@ -10,6 +10,7 @@ import static kernitus.plugin.OldCombatMechanics.utilities.Messenger.debug;
 import com.cryptomorin.xseries.XEnchantment;
 import com.cryptomorin.xseries.XPotion;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -55,6 +56,7 @@ public class OCMEntityDamageByEntityEvent extends Event implements Cancellable {
   private final DamageCause cause;
   private final boolean primaryMeleeAttack;
   private double rawDamage;
+  private float attackStrength = 1.0F;
 
   private ItemStack weapon;
   private int sharpnessLevel;
@@ -190,28 +192,24 @@ public class OCMEntityDamageByEntityEvent extends Event implements Cancellable {
       return;
     }
 
-    final EntityType damageeType = damagee.getType();
-
-    warnOnUnknownWeaponEnchantments(weapon);
+    final Map<Enchantment, Integer> weaponEnchantments = weapon.getEnchantments();
+    warnOnUnknownWeaponEnchantments(weaponEnchantments);
 
     debug(livingDamager, "Raw attack damage: " + rawDamage);
     debug(livingDamager, "Without overdamage: " + this.rawDamage);
 
-    mobEnchantmentsDamage = MobDamage.getEntityEnchantmentsDamage(damageeType, weapon);
-    sharpnessLevel = weapon.getEnchantmentLevel(XEnchantment.SHARPNESS.getEnchant());
+    mobEnchantmentsDamage = MobDamage.getEntityEnchantmentsDamage(damagee.getType(), weapon);
+    sharpnessLevel = weaponEnchantments.getOrDefault(XEnchantment.SHARPNESS.getEnchant(), 0);
     sharpnessDamage = DamageUtils.getNewSharpnessDamage(sharpnessLevel);
 
-    // Scale enchantment damage by attack cooldown
     if (damager instanceof HumanEntity) {
-      final float cooldown = DamageUtils.getAttackCooldown.apply((HumanEntity) damager, 0.5F);
-      mobEnchantmentsDamage *= cooldown;
-      sharpnessDamage *= cooldown;
+      attackStrength = DamageUtils.getAttackCooldown.apply((HumanEntity) damager, 0.5F);
     }
 
     debug(livingDamager, "Mob: " + mobEnchantmentsDamage + " Sharpness: " + sharpnessDamage);
 
     // Amount of damage including potion effects and critical hits
-    double tempDamage = this.rawDamage - mobEnchantmentsDamage - sharpnessDamage;
+    double tempDamage = this.rawDamage - (mobEnchantmentsDamage + sharpnessDamage) * attackStrength;
 
     debug(livingDamager, "No ench damage: " + tempDamage);
 
@@ -235,10 +233,7 @@ public class OCMEntityDamageByEntityEvent extends Event implements Cancellable {
     }
 
     // Un-scale the damage by the attack strength
-    if (damager instanceof HumanEntity) {
-      final float cooldown = DamageUtils.getAttackCooldown.apply((HumanEntity) damager, 0.5F);
-      tempDamage /= 0.2F + cooldown * cooldown * 0.8F;
-    }
+    tempDamage /= 0.2F + attackStrength * attackStrength * 0.8F;
 
     // amplifier 0 = Strength I    amplifier 1 = Strength II
     strengthLevel =
@@ -283,14 +278,14 @@ public class OCMEntityDamageByEntityEvent extends Event implements Cancellable {
     debug(livingDamager, "Base tool damage: " + baseDamage);
   }
 
-  private static void warnOnUnknownWeaponEnchantments(ItemStack weapon) {
-    if (weapon == null || weapon.getEnchantments().isEmpty()) {
+  private static void warnOnUnknownWeaponEnchantments(Map<Enchantment, Integer> enchantments) {
+    if (enchantments.isEmpty()) {
       return;
     }
     final Enchantment sharpness = XEnchantment.SHARPNESS.getEnchant();
     final Enchantment smite = XEnchantment.SMITE.getEnchant();
     final Enchantment bane = XEnchantment.BANE_OF_ARTHROPODS.getEnchant();
-    for (Enchantment enchantment : weapon.getEnchantments().keySet()) {
+    for (Enchantment enchantment : enchantments.keySet()) {
       if (enchantment == null
           || enchantment.equals(sharpness)
           || enchantment.equals(smite)
@@ -441,6 +436,11 @@ public class OCMEntityDamageByEntityEvent extends Event implements Cancellable {
     this.baseDamage = baseDamage;
   }
 
+  float getAttackStrength() {
+    return attackStrength;
+  }
+
+  /** Returns the mob enchantment damage before attack strength is applied. */
   public double getMobEnchantmentsDamage() {
     return mobEnchantmentsDamage;
   }
@@ -449,6 +449,7 @@ public class OCMEntityDamageByEntityEvent extends Event implements Cancellable {
     this.mobEnchantmentsDamage = mobEnchantmentsDamage;
   }
 
+  /** Returns the Sharpness damage before attack strength is applied. */
   public double getSharpnessDamage() {
     return sharpnessDamage;
   }

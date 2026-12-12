@@ -32,6 +32,8 @@ import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.attribute.AttributeModifier
+import org.bukkit.damage.DamageSource
+import org.bukkit.damage.DamageType
 import org.bukkit.entity.Cow
 import org.bukkit.entity.Item
 import org.bukkit.entity.LivingEntity
@@ -108,9 +110,10 @@ class WeaponDamageBaselineIntegrationTest :
             val wasLoaded = world.isChunkLoaded(location.blockX shr 4, location.blockZ shr 4)
             val chunk = location.chunk
             val listeners = mutableListOf<Listener>()
-            val targets = mutableListOf<Cow>()
+            val targets = mutableListOf<LivingEntity>()
             lateinit var attacker: Player
             val damages = mutableListOf<Double>()
+            val baseDamages = mutableListOf<Double>()
             val rawDamages = mutableListOf<Double>()
             var cancelled = false
             var foreignAdjustment = 0.0
@@ -276,6 +279,7 @@ class WeaponDamageBaselineIntegrationTest :
                         fun capture(event: EntityDamageByEntityEvent) {
                             if (event.damager.uniqueId == attacker.uniqueId && event.entity in targets) {
                                 damages.add(event.finalDamage)
+                                baseDamages.add(event.damage)
                             }
                         }
                     }
@@ -283,8 +287,10 @@ class WeaponDamageBaselineIntegrationTest :
                 Bukkit.getPluginManager().registerEvents(listener, plugin)
             }
 
-            fun target(): Cow =
-                world.spawn(location.clone().add(1.0, 0.0, 0.0), Cow::class.java).apply {
+            fun target(): Cow = target(Cow::class.java)
+
+            fun <T : LivingEntity> target(type: Class<T>): T =
+                world.spawn(location.clone().add(1.0, 0.0, 0.0), type).apply {
                     setAI(false)
                     try {
                         setGravity(false)
@@ -645,6 +651,64 @@ class WeaponDamageBaselineIntegrationTest :
                 ocm.config.set("old-tool-damage.damages.DIAMOND_SWORD", 4.625)
                 reload()
                 damage(item) shouldBe (7.0 plusOrMinus 0.001)
+            }
+        }
+
+        for ((enchantment, victimType, nativeBonus) in listOf(
+            Triple(XEnchantment.SHARPNESS, Cow::class.java, 1.0),
+        )) {
+            test("$enchantment damage against ${victimType.simpleName} uses the attack strength once") {
+                fixture {
+                    for (toolDamageEnabled in listOf(false, true)) {
+                        // Keep the shared damage pipeline enabled in both cases.
+                        configure(toolDamageEnabled, listOf("old-armour-strength"))
+                        ocm.config.set("old-tool-damage.damages.DIAMOND_SWORD", 4.625)
+                        ocm.config.set("old-tool-damage.old-sharpness", true)
+                        reload()
+                        val item = weapon("DIAMOND_SWORD")
+                        item.addEnchantment(checkNotNull(enchantment.get()), 1)
+                        equip(item)
+                        val expectedBase = if (toolDamageEnabled) 4.625 else 7.0
+                        val expectedBonus =
+                            if (toolDamageEnabled && enchantment == XEnchantment.SHARPNESS) 1.25 else nativeBonus
+                        val full = target(victimType)
+                        val beforeFull = baseDamages.size
+                        attack(full)
+                        baseDamages.size shouldBe beforeFull + 1
+                        baseDamages.last() shouldBe (expectedBase + expectedBonus plusOrMinus 0.001)
+
+                        checkNotNull(attacker.getAttribute(checkNotNull(XAttribute.ATTACK_SPEED.get()))).baseValue = 4.0
+                        // Observe a partial sample, including the legacy per-tick tracker. Dispatch
+                        // a constructed hit at that exact sample to isolate the damage calculation.
+                        val strength =
+                            withTimeout(10_000) {
+                                var sample = DamageUtils.getAttackCooldown.apply(attacker)
+                                while (sample <= 0.0f || sample >= 1.0f) {
+                                    ticks(1)
+                                    sample = DamageUtils.getAttackCooldown.apply(attacker)
+                                }
+                                sample
+                            }
+                        val baseFactor = 0.2f + strength * strength * 0.8f
+                        val incoming = 7.0 * baseFactor + nativeBonus * strength
+                        val partial = target(victimType)
+                        val cause = EntityDamageEvent.DamageCause.ENTITY_ATTACK
+                        val hit =
+                            try {
+                                val source =
+                                    DamageSource
+                                        .builder(DamageType.PLAYER_ATTACK)
+                                        .withCausingEntity(attacker)
+                                        .withDirectEntity(attacker)
+                                        .build()
+                                EntityDamageByEntityEvent(attacker, partial, cause, source, incoming)
+                            } catch (_: NoClassDefFoundError) {
+                                EntityDamageByEntityEvent(attacker, partial, cause, incoming)
+                            }
+                        Bukkit.getPluginManager().callEvent(hit)
+                        hit.damage shouldBe (expectedBase * baseFactor + expectedBonus * strength plusOrMinus 0.001)
+                    }
+                }
             }
         }
 

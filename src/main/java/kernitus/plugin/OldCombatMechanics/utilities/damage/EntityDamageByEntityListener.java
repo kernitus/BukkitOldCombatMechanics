@@ -448,11 +448,10 @@ public class EntityDamageByEntityListener extends OCMModule {
         // the multiplier is equivalent to y = 0.8x^2 + 0.2
         // because x (f2) is always between 0 and 1, the multiplier will always be between 0.2 and 1
         // this implies 40 speed is the minimum to always have full attack strength
-        if (damager instanceof HumanEntity) {
-          final float cooldown =
-              DamageUtils.getAttackCooldown.apply((HumanEntity) damager, 0.5F); // i.e. f2
-          debug("Scale by attack delay: " + newDamage + " *= 0.2 + " + cooldown + "^2 * 0.8");
-          newDamage *= 0.2F + cooldown * cooldown * 0.8F;
+        final float strength = e.getAttackStrength();
+        if (strength != 1.0F) {
+          debug("Scale by attack delay: " + newDamage + " *= 0.2 + " + strength + "^2 * 0.8");
+          newDamage *= 0.2F + strength * strength * 0.8F;
         }
 
         // Critical hit
@@ -461,12 +460,8 @@ public class EntityDamageByEntityListener extends OCMModule {
         newDamage *= criticalMultiplier;
 
         // Enchantment damage, scaled by attack cooldown
-        double enchantmentDamage = e.getMobEnchantmentsDamage() + e.getSharpnessDamage();
-        if (damager instanceof HumanEntity) {
-          final float cooldown = DamageUtils.getAttackCooldown.apply((HumanEntity) damager, 0.5F);
-          debug("Scale enchantments by attack delay: " + enchantmentDamage + " *= " + cooldown);
-          enchantmentDamage *= cooldown;
-        }
+        final double enchantmentDamage =
+            (e.getMobEnchantmentsDamage() + e.getSharpnessDamage()) * strength;
         newDamage += enchantmentDamage;
         debug(
             "Mob "
