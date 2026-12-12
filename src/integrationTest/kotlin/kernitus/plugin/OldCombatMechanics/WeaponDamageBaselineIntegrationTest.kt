@@ -35,6 +35,8 @@ import org.bukkit.attribute.AttributeModifier
 import org.bukkit.damage.DamageSource
 import org.bukkit.damage.DamageType
 import org.bukkit.entity.Cow
+import org.bukkit.entity.EntityType
+import org.bukkit.entity.Horse
 import org.bukkit.entity.Item
 import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Player
@@ -713,6 +715,44 @@ class WeaponDamageBaselineIntegrationTest :
                             }
                         Bukkit.getPluginManager().callEvent(hit)
                         hit.damage shouldBe (expectedBase * baseFactor + expectedBonus * strength plusOrMinus 0.001)
+                    }
+                }
+            }
+        }
+
+        test("Smite damage matches the native horse variant") {
+            fixture {
+                ocm.config.set("old-tool-damage.damages.DIAMOND_SWORD", 4.625)
+                reload()
+                val item = weapon("DIAMOND_SWORD")
+                item.addEnchantment(checkNotNull(XEnchantment.SMITE.get()), 1)
+                equip(item)
+
+                for ((type, variant, bonus) in listOf(
+                    Triple("HORSE", Horse.Variant.HORSE, 0.0),
+                    Triple("SKELETON_HORSE", Horse.Variant.SKELETON_HORSE, 2.5),
+                    Triple("ZOMBIE_HORSE", Horse.Variant.UNDEAD_HORSE, 2.5),
+                )) {
+                    val entityClass = EntityType.values().firstOrNull { it.name == type }?.entityClass
+                    val victim =
+                        if (entityClass != null) {
+                            target(entityClass.asSubclass(LivingEntity::class.java))
+                        } else {
+                            target(Horse::class.java).also {
+                                // Legacy Paper shares the HORSE type and exposes a mutable variant.
+                                Horse::class.java.getMethod("setVariant", Horse.Variant::class.java).invoke(it, variant)
+                            }
+                        }
+                    try {
+                        val before = baseDamages.size
+                        attack(victim)
+                        baseDamages.size shouldBe before + 1
+                        withClue("Native horse variant $variant") {
+                            rawDamages.last() shouldBe (7.0 + bonus plusOrMinus 0.001)
+                            baseDamages.last() shouldBe (4.625 + bonus plusOrMinus 0.001)
+                        }
+                    } finally {
+                        victim.remove()
                     }
                 }
             }

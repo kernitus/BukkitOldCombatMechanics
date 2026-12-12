@@ -12,6 +12,7 @@ import org.bukkit.Tag;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.Horse;
 import org.bukkit.inventory.ItemStack;
 
 public class MobDamage {
@@ -22,7 +23,11 @@ public class MobDamage {
   private static final SpigotFunctionChooser<EntityType, Entity, Boolean> SMITE_TARGET =
       SpigotFunctionChooser.apiCompatCall(
           (entity, unused) -> ModernTags.smite(entity),
-          (entity, unused) -> legacyEnchantment(entity) == SMITE);
+          (entity, victim) ->
+              legacyEnchantment(entity) == SMITE
+                  || (entity == EntityType.HORSE
+                      && victim instanceof Horse
+                      && isUndeadHorse((Horse) victim)));
   private static final SpigotFunctionChooser<EntityType, Object, Boolean> BANE_TARGET =
       SpigotFunctionChooser.apiCompatCall(
           (entity, unused) -> ModernTags.bane(entity),
@@ -65,6 +70,13 @@ public class MobDamage {
       default:
         return null;
     }
+  }
+
+  @SuppressWarnings("removal")
+  private static boolean isUndeadHorse(Horse horse) {
+    // Legacy Paper shares the HORSE type across ordinary and undead variants.
+    final Horse.Variant variant = horse.getVariant();
+    return variant == Horse.Variant.SKELETON_HORSE || variant == Horse.Variant.UNDEAD_HORSE;
   }
 
   /**
