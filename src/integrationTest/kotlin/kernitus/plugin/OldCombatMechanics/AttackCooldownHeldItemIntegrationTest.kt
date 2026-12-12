@@ -19,6 +19,7 @@ import kernitus.plugin.OldCombatMechanics.utilities.Config
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage
 import kotlinx.coroutines.delay
 import org.bukkit.Bukkit
+import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.World
@@ -39,6 +40,7 @@ import org.bukkit.event.inventory.InventoryDragEvent
 import org.bukkit.event.inventory.InventoryType
 import org.bukkit.event.player.PlayerChangedWorldEvent
 import org.bukkit.event.player.PlayerDropItemEvent
+import org.bukkit.event.player.PlayerItemDamageEvent
 import org.bukkit.event.player.PlayerItemHeldEvent
 import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerQuitEvent
@@ -487,6 +489,51 @@ class AttackCooldownHeldItemIntegrationTest :
                             currentAttackSpeed(player) shouldBe 12.0
                         } finally {
                             projectile.remove()
+                        }
+                    }
+                } finally {
+                    cleanup(spawned)
+                }
+            }
+        }
+
+        test("breaking the selected sword restores the generic attack speed") {
+            withAttackCooldownConfig(
+                genericAttackSpeed = 12.0,
+                heldItemAttackSpeeds = mapOf("IRON_SWORD" to 19.0),
+            ) {
+                val spawned = spawnFake(checkNotNull(Bukkit.getWorld("world")))
+                try {
+                    runSync {
+                        val player = spawned.player
+                        player.gameMode = GameMode.SURVIVAL
+                        val sword = ItemStack(Material.IRON_SWORD)
+                        @Suppress("DEPRECATION")
+                        sword.durability = (sword.type.maxDurability - 1).toShort()
+                        player.inventory.setItemInMainHand(sword)
+                        fireJoin(player)
+                        currentAttackSpeed(player) shouldBe 19.0
+                        val target = player.world.spawn(player.location.clone().add(2.0, 0.0, 0.0), Zombie::class.java)
+                        val listener =
+                            object : Listener {
+                                @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+                                fun onDamage(event: PlayerItemDamageEvent) {
+                                    if (event.player == player && event.item.type == sword.type) {
+                                        // Legacy damage must exceed the maximum for the sword to break.
+                                        event.damage = 2
+                                    }
+                                }
+                            }
+                        try {
+                            Bukkit.getPluginManager().registerEvents(listener, testPlugin)
+                            completeInventoryTransaction {
+                                spawned.fake.attack(target)
+                                player.inventory.itemInMainHand.type shouldBe Material.AIR
+                            }
+                            currentAttackSpeed(player) shouldBe 12.0
+                        } finally {
+                            HandlerList.unregisterAll(listener)
+                            target.remove()
                         }
                     }
                 } finally {

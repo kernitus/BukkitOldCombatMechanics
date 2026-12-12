@@ -26,6 +26,7 @@ import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerItemBreakEvent;
 import org.bukkit.event.player.PlayerItemHeldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -117,6 +118,15 @@ public class ModuleAttackCooldown extends OCMModule {
     final Player player = (Player) event.getEntity().getShooter();
     if (isEnabled(player) && player.getInventory().getItemInMainHand().getType() == TRIDENT) {
       // The selected trident may be consumed only after this launch has been accepted.
+      inventoryUpdates.reconcileLater(player);
+    }
+  }
+
+  @EventHandler(priority = EventPriority.MONITOR)
+  public void onItemBreak(PlayerItemBreakEvent event) {
+    final Player player = event.getPlayer();
+    if (attackSpeeds.heldItemAttackSpeeds.containsKey(event.getBrokenItem().getType())
+        && isEnabled(player)) {
       inventoryUpdates.reconcileLater(player);
     }
   }
