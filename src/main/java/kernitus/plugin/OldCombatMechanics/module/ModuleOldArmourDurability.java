@@ -8,10 +8,13 @@ package kernitus.plugin.OldCombatMechanics.module;
 import com.cryptomorin.xseries.XEnchantment;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.IntUnaryOperator;
 import java.util.stream.Collectors;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.DamageTypeTags;
+import kernitus.plugin.OldCombatMechanics.utilities.reflection.SpigotFunctionChooser;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.EntityType;
@@ -24,6 +27,12 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.scheduler.BukkitTask;
 
 public class ModuleOldArmourDurability extends OCMModule {
+
+  private static final SpigotFunctionChooser<PlayerItemDamageEvent, Void, Integer> ORIGINAL_WEAR =
+      SpigotFunctionChooser.apiCompatCall(
+          (event, unused) -> event.getOriginalDamage(), (event, unused) -> -1);
+  private static final IntUnaryOperator WEAR_ROLL =
+      bound -> ThreadLocalRandom.current().nextInt(bound);
 
   // Armour durability events can fire right after an explosion damage event. We suppress those for
   // one tick so
@@ -80,19 +89,55 @@ public class ModuleOldArmourDurability extends OCMModule {
       if (!matchedPieces.isEmpty()) return;
     }
 
-    int reduction = module().getInt("reduction");
+    final int configured = module().getInt("reduction");
+    final int raw = ORIGINAL_WEAR.apply(e, null);
+    if (raw >= 0 && raw == configured) return;
 
-    // 60 + (40 / (level + 1) ) % chance that durability is reduced (for each point of durability)
-    final int damageChance =
-        60 + (40 / (item.getEnchantmentLevel(XEnchantment.UNBREAKING.getEnchant()) + 1));
-    final Random random = new Random();
-    final int randomInt = random.nextInt(100); // between 0 (inclusive) and 100 (exclusive)
-    if (randomInt >= damageChance) reduction = 0;
+    final int reduction;
+    if (configured >= 0 && raw >= 0) {
+      reduction = sampleWear(raw, e.getDamage(), configured, WEAR_ROLL);
+    } else {
+      // Older Paper without the raw amount also reports fully prevented wear.
+      final int damageChance =
+          60 + (40 / (item.getEnchantmentLevel(XEnchantment.UNBREAKING.getEnchant()) + 1));
+      reduction = WEAR_ROLL.applyAsInt(100) < damageChance ? configured : 0;
+    }
 
     debug(
         "Item damaged: " + itemType + " Damage: " + e.getDamage() + " Changed to: " + reduction,
         player);
     e.setDamage(reduction);
+  }
+
+  private static int sampleWear(int raw, int wear, int configured, IntUnaryOperator roll) {
+    if (raw == 0 || wear <= 0) return 0;
+    if (wear >= raw) return configured;
+
+    // Repeat the observed wear for each complete multiple and sample only the remainder.
+    int completeWear = 0;
+    if (configured > raw) {
+      completeWear = (configured / raw) * wear;
+      configured %= raw;
+    }
+
+    // Draw from the smaller subset to keep near-matching amounts cheap.
+    final boolean discard = configured > raw - configured;
+    int draws = discard ? raw - configured : configured;
+    int remainingWear = wear;
+    int selected = 0;
+    while (draws > 0 && remainingWear > 0) {
+      if (remainingWear == raw) {
+        selected += draws;
+        break;
+      }
+      if (roll.applyAsInt(raw) < remainingWear) {
+        selected++;
+        remainingWear--;
+      }
+      raw--;
+      draws--;
+    }
+    return completeWear + (discard ? wear - selected : selected);
   }
 
   @EventHandler(priority = EventPriority.MONITOR)
