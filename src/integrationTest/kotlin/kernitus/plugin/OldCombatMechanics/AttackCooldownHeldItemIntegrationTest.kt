@@ -44,6 +44,7 @@ import org.bukkit.event.player.PlayerItemDamageEvent
 import org.bukkit.event.player.PlayerItemHeldEvent
 import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerQuitEvent
+import org.bukkit.event.player.PlayerRespawnEvent
 import org.bukkit.event.player.PlayerSwapHandItemsEvent
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.java.JavaPlugin
@@ -535,6 +536,45 @@ class AttackCooldownHeldItemIntegrationTest :
                             HandlerList.unregisterAll(listener)
                             target.remove()
                         }
+                    }
+                } finally {
+                    cleanup(spawned)
+                }
+            }
+        }
+
+        test("respawn reconciles attack speed with the final selected item") {
+            withAttackCooldownConfig(
+                genericAttackSpeed = 12.0,
+                heldItemAttackSpeeds = mapOf("IRON_SWORD" to 19.0),
+            ) {
+                val spawned = spawnFake(checkNotNull(Bukkit.getWorld("world")))
+                try {
+                    runSync {
+                        val player = spawned.player
+                        val inventory = player.inventory
+                        val sword = ItemStack(Material.IRON_SWORD)
+                        inventory.setItemInMainHand(sword)
+                        fireJoin(player)
+                        currentAttackSpeed(player) shouldBe 19.0
+
+                        fun respawn(finaliseInventory: () -> Unit) {
+                            completeInventoryTransaction {
+                                Bukkit.getPluginManager().callEvent(PlayerRespawnEvent(player, player.location, false))
+                                finaliseInventory()
+                            }
+                        }
+
+                        respawn { inventory.setItemInMainHand(sword.clone()) }
+                        currentAttackSpeed(player) shouldBe 19.0
+
+                        respawn { attackSpeedAttribute(player).baseValue = 7.0 }
+                        currentAttackSpeed(player) shouldBe 7.0
+
+                        fireJoin(player)
+                        currentAttackSpeed(player) shouldBe 19.0
+                        respawn { inventory.setItem(inventory.heldItemSlot, null) }
+                        currentAttackSpeed(player) shouldBe 12.0
                     }
                 } finally {
                     cleanup(spawned)
