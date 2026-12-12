@@ -567,6 +567,81 @@ class ConfigMigrationIntegrationTest :
             }
         }
 
+        for ((path, invalid) in listOf(
+            "old-golden-apples.golden-apple-effects" to emptyList<String>(),
+            "old-golden-apples.enchanted-golden-apple-effects" to emptyList<String>(),
+            "modesets.arena" to "old-tool-damage",
+            "old-potion-effects.potion-durations.drinkable" to emptyList<String>(),
+            "old-potion-effects.potion-durations.splash" to emptyList<String>(),
+            "worlds" to listOf("old"),
+        )) {
+            test("rejects malformed $path on reload and upgrade") {
+                runSync {
+                    withConfigFile {
+                        val file = File(ocm.dataFolder, "config.yml")
+                        val active = ocm.config
+                        val config = YamlConfiguration.loadConfiguration(file)
+                        config.set(path, invalid)
+                        for (upgrade in listOf(false, true)) {
+                            if (upgrade) {
+                                config.set("config-version", config.getInt("config-version") - 1)
+                                config.set("force-below-1-18-1-config-upgrade", true)
+                            }
+                            config.save(file)
+
+                            val failure = shouldThrow<IllegalStateException> { Config.reload() }
+                            check(failure.message.orEmpty().contains(path))
+                            check(ocm.config === active)
+                            YamlConfiguration.loadConfiguration(file).get(path) shouldBe invalid
+                        }
+                    }
+                }
+            }
+        }
+
+        test("reload rejects scalar world rules before applying any changes") {
+            runSync {
+                withConfigFile {
+                    val file = File(ocm.dataFolder, "config.yml")
+                    val world = Bukkit.getWorlds().first()
+                    ocm.config.set("worlds.${world.name}", listOf("old"))
+                    ocm.saveConfig()
+                    Config.reload()
+                    for (key in listOf(world.name, "__default__", "unloaded_arena")) {
+                        val config = YamlConfiguration.loadConfiguration(file)
+                        config.set("worlds.${world.name}", listOf("new"))
+                        config.set("worlds.$key", "old")
+                        if (key == "unloaded_arena") {
+                            config.set("config-version", config.getInt("config-version") - 1)
+                            config.set("force-below-1-18-1-config-upgrade", true)
+                        }
+                        config.save(file)
+
+                        val failure = shouldThrow<IllegalStateException> { Config.reload() }
+                        check(failure.message.orEmpty().contains("worlds.$key"))
+                        Config.getAllowedModesets(world) shouldBe setOf("old")
+                        ocm.saveConfig()
+                    }
+                }
+            }
+        }
+
+        test("reload rejects duplicate modeset names regardless of case") {
+            runSync {
+                withConfigFile {
+                    val file = File(ocm.dataFolder, "config.yml")
+                    val config = YamlConfiguration.loadConfiguration(file)
+                    val original = Config.getModesets().getValue("old")
+                    config.set("modesets.Old", emptyList<String>())
+                    config.save(file)
+
+                    val failure = shouldThrow<IllegalStateException> { Config.reload() }
+                    check(failure.message.orEmpty().contains("'old' and 'Old'"))
+                    Config.getModesets().getValue("old") shouldBe original
+                }
+            }
+        }
+
         for (path in listOf("always_enabled_modules", "disabled_modules", "modesets.old")) {
             test("reload rejects duplicate module entries in $path regardless of case") {
                 runSync {

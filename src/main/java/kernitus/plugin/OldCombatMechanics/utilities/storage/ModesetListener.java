@@ -8,6 +8,7 @@ package kernitus.plugin.OldCombatMechanics.utilities.storage;
 
 import com.destroystokyo.paper.event.entity.EntityAddToWorldEvent;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -94,59 +95,63 @@ public class ModesetListener extends OCMModule {
         player, player.getWorld(), modesetFromName, PlayerModesetChangeEvent.Reason.WORLD_CHANGE);
   }
 
+  public static void reconcileReloadedWorlds(OCMMain plugin) {
+    RegionTasks.forEachPlayer(
+        plugin,
+        player -> {
+          if (!plugin.isEnabled() || !player.isOnline()) return;
+
+          final World world = player.getWorld();
+          final UUID worldId = world.getUID();
+          final String stored = PlayerStorage.getModesetForWorld(player.getUniqueId(), worldId);
+          // A trusted API assignment may bypass player permissions. Keep it on reload while the
+          // world still allows that mode. Apply player permissions when selecting a replacement.
+          if (stored == null || !Config.getAllowedModesets(worldId).contains(stored)) {
+            updateModeset(player, world, null, PlayerModesetChangeEvent.Reason.RELOAD);
+          }
+        });
+  }
+
   private static void updateModeset(
       Player player, World world, String modesetFromName, PlayerModesetChangeEvent.Reason reason) {
     final UUID worldId = world.getUID();
     final UUID playerId = player.getUniqueId();
     final PlayerData playerData = PlayerStorage.getPlayerData(playerId);
     final String originalModeset = playerData.getModesetForWorld(worldId);
-    String modesetName = playerData.getModesetForWorld(worldId);
-
-    // Get modesets allowed in the target world for this player
-    Set<String> allowedModesets = Config.getAllowedModesets(player);
-
-    // If they don't have a modeset in the target world yet, or the stored one is not allowed there
-    if (modesetName == null || !allowedModesets.contains(modesetName)) {
-      // Try to use modeset of world they are coming from
-      if (modesetFromName != null && allowedModesets.contains(modesetFromName))
-        modesetName = modesetFromName;
-      else // Otherwise, if the from modeset is not allowed, use default for the target world
-      modesetName = allowedModesets.stream().findFirst().orElse(null);
+    final Set<String> allowedModesets = Config.getAllowedModesets(player);
+    String modesetName = originalModeset;
+    if (!allowedModesets.contains(modesetName)) {
+      modesetName =
+          allowedModesets.contains(modesetFromName)
+              ? modesetFromName
+              : allowedModesets.stream().findFirst().orElse(null);
     }
+
+    if (Objects.equals(originalModeset, modesetName)) return;
 
     if (modesetName == null) {
-      if (originalModeset != null) {
-        playerData.clearModesetForWorld(worldId);
-        PlayerStorage.setPlayerData(playerId, playerData);
-        PlayerStorage.scheduleSave();
-
-        Bukkit.getPluginManager()
-            .callEvent(new PlayerModesetChangeEvent(player, world, originalModeset, null, reason));
-
-        // Re-apply things like attack speed and collision team
-        ModuleLoader.notifyPlayerStateChanged(player);
-      }
-      return;
-    }
-
-    // If the modeset changed, set and save
-    if (originalModeset == null || !originalModeset.equals(modesetName)) {
+      playerData.clearModesetForWorld(worldId);
+    } else {
       playerData.setModesetForWorld(worldId, modesetName);
-      PlayerStorage.setPlayerData(playerId, playerData);
-      PlayerStorage.scheduleSave();
+    }
+    PlayerStorage.setPlayerData(playerId, playerData);
+    PlayerStorage.scheduleSave();
 
+    if (modesetName != null) {
       Messenger.send(
           player,
           Config.getConfig()
               .getString(
                   "mode-messages.mode-set", "&4ERROR: &rmode-messages.mode-set string missing"),
           modesetName);
+    }
 
-      Bukkit.getPluginManager()
-          .callEvent(
-              new PlayerModesetChangeEvent(player, world, originalModeset, modesetName, reason));
+    Bukkit.getPluginManager()
+        .callEvent(
+            new PlayerModesetChangeEvent(player, world, originalModeset, modesetName, reason));
 
-      // Re-apply things like attack speed and collision team
+    // Paper's module reload hooks refresh state after this event.
+    if (reason != PlayerModesetChangeEvent.Reason.RELOAD || RegionTasks.isFolia()) {
       ModuleLoader.notifyPlayerStateChanged(player);
     }
   }

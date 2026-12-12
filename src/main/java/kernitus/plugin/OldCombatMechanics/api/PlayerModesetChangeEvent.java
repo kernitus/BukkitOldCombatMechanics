@@ -78,6 +78,7 @@ public class PlayerModesetChangeEvent extends Event {
     API,
     COMMAND,
     WORLD_CHANGE,
-    JOIN
+    JOIN,
+    RELOAD
   }
 }

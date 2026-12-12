@@ -371,6 +371,95 @@ class ModesetRulesIntegrationTest :
             }
         }
 
+        for (replacementPermitted in listOf(true, false)) {
+            test("reload replaces a disallowed online modeset with permitted fallback=$replacementPermitted") {
+                withConfig {
+                    runSync {
+                        ocm.config.set("mode-permissions.enabled", true)
+                        applySimpleModesetWorlds(mapOf("world" to listOf("old", "new")))
+                        val permissions =
+                            player.addAttachment(ocm, "oldcombatmechanics.modeset.old", false).apply {
+                                setPermission("oldcombatmechanics.modeset.new", replacementPermitted)
+                            }
+                        api.setModesetForPlayer(player, "old")
+                        val events = mutableListOf<PlayerModesetChangeEvent>()
+                        val listener =
+                            object : Listener {
+                                @EventHandler
+                                fun onModesetChange(event: PlayerModesetChangeEvent) {
+                                    if (event.player == player) events += event
+                                }
+                            }
+                        Bukkit.getPluginManager().registerEvents(listener, testPlugin)
+                        try {
+                            // The trusted API assignment is still valid under the current world rules.
+                            Config.reload()
+                            api.getModesetForPlayer(player) shouldBe "old"
+                            module.isEnabled(player).shouldBeTrue()
+                            events shouldBe emptyList()
+
+                            ocm.config.set("worlds.world", listOf("new"))
+                            ocm.saveConfig()
+                            Config.reload()
+
+                            val expected = if (replacementPermitted) "new" else null
+                            api.getModesetForPlayer(player) shouldBe expected
+                            module.isEnabled(player).shouldBeFalse()
+                            val change = events.single()
+                            change.world shouldBe player.world
+                            change.previousModeset shouldBe "old"
+                            change.newModeset shouldBe expected
+                            change.reason.name shouldBe "RELOAD"
+
+                            Config.reload()
+                            events.size shouldBe 1
+
+                            if (!replacementPermitted) {
+                                permissions.setPermission("oldcombatmechanics.modeset.old", true)
+                                ocm.config.set("worlds.world", listOf("new", "old"))
+                                ocm.saveConfig()
+                                Config.reload()
+
+                                api.getModesetForPlayer(player) shouldBe "old"
+                                module.isEnabled(player).shouldBeTrue()
+                                events.size shouldBe 2
+                                events.last().previousModeset shouldBe null
+                                events.last().newModeset shouldBe "old"
+                                events.last().reason.name shouldBe "RELOAD"
+                            }
+                        } finally {
+                            HandlerList.unregisterAll(listener)
+                            permissions.remove()
+                        }
+                    }
+                }
+            }
+        }
+
+        test("world default skips a removed modeset before a valid one") {
+            withConfig {
+                runSync {
+                    applySimpleModesetWorlds(mapOf("world" to listOf("removed", "new")))
+                    api.getAllowedModesets(player.world).toList().shouldContainExactly("new")
+                    Config.getDefaultModeset(player.world.uid) shouldBe Config.getModesets()["new"]
+                    module.isEnabled(player.world).shouldBeFalse()
+                }
+            }
+        }
+
+        test("world list containing only removed modesets stays restricted") {
+            withConfig {
+                runSync {
+                    applySimpleModesetWorlds(mapOf("world" to listOf("removed")))
+                    api.getAllowedModesets(player.world) shouldBe emptySet<String>()
+                    module.isEnabled(player.world).shouldBeFalse()
+                    module.isEnabled(player).shouldBeFalse()
+                    swordBlockingModule.isEnabled(player.world).shouldBeTrue()
+                    Config.getDefaultModeset(player.world.uid) shouldBe null
+                }
+            }
+        }
+
         test("listed world modesets override default world modesets") {
             withConfig {
                 runSync {
@@ -419,7 +508,7 @@ class ModesetRulesIntegrationTest :
         test("mode command and tab completion use default world modesets") {
             withConfig {
                 runSync {
-                    applySimpleModesetWorlds(mapOf("__default__" to listOf("old")))
+                    applySimpleModesetWorlds(mapOf("__default__" to listOf("removed", "old")))
                     player.addAttachment(ocm, "oldcombatmechanics.commands", true)
                     player.addAttachment(ocm, "oldcombatmechanics.mode", true)
                     player.addAttachment(ocm, "oldcombatmechanics.mode.own", true)

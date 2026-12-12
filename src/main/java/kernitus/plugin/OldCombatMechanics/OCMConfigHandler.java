@@ -208,6 +208,8 @@ public class OCMConfigHandler {
       final ConfigurationSection entries = oldConfig.getConfigurationSection(path);
       if (entries != null) {
         replaceMapContents(entries, newConfig.getConfigurationSection(path));
+      } else if (oldConfig.isSet(path)) {
+        throw new IllegalStateException("Expected a mapping in " + path);
       }
     }
   }
@@ -402,11 +404,14 @@ public class OCMConfigHandler {
     }
 
     final ConfigurationSection oldWorlds = oldConfig.getConfigurationSection("worlds");
+    if (oldWorlds == null && oldConfig.isSet("worlds")) {
+      throw new IllegalStateException("Expected a mapping in worlds");
+    }
     boolean hasDefaultWorld = false;
     if (oldWorlds != null) {
       hasDefaultWorld = oldWorlds.contains("__default__");
       for (String worldName : oldWorlds.getKeys(false)) {
-        newConfig.set("worlds." + worldName, oldWorlds.getStringList(worldName));
+        newConfig.set("worlds." + worldName, oldWorlds.get(worldName));
       }
     }
     if (!hasDefaultWorld) {

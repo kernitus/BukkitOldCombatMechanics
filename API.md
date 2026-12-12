@@ -142,7 +142,7 @@ for (String modeset : api.getModesetNames()) {
 
 ### `getAllowedModesets`
 
-Returns the modesets allowed in a world as an unmodifiable defensive copy.
+Returns the modesets allowed in a world as an unmodifiable defensive copy. OCM ignores unknown names. An empty list allows all configured modesets, while a list containing only unknown names allows none.
 ```java
 Set<String> getAllowedModesets(World world)
 ```
@@ -433,7 +433,7 @@ Register event listeners with Bukkit as usual. Events are fired after OCM change
 
 ### `PlayerModesetChangeEvent`
 
-Fired when a player's stored modeset changes. Reasons are `API`, `COMMAND`, `WORLD_CHANGE`, and `JOIN`.
+Fired when a player's stored modeset changes. Reasons are `API`, `COMMAND`, `WORLD_CHANGE`, `JOIN` and `RELOAD`. A reload fires this event when it replaces or clears an invalid selection or assigns a permitted modeset to a player who had none. An assignment that the world still allows survives reload, including one made through the API.
 
 ```java
 @EventHandler

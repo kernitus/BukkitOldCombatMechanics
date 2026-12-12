@@ -15,6 +15,7 @@ import kernitus.plugin.OldCombatMechanics.OCMConfigHandler;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.module.OCMModule;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.WeaponDamages;
+import kernitus.plugin.OldCombatMechanics.utilities.storage.ModesetListener;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.configuration.ConfigurationSection;
@@ -67,6 +68,9 @@ public class Config {
     // Dynamically registers / unregisters all event listeners for optimal performance!
     ModuleLoader.toggleModules();
 
+    // On Paper, reconcile stored selections before reload hooks apply player state.
+    if (!RegionTasks.isFolia()) ModesetListener.reconcileReloadedWorlds(plugin);
+
     ModuleLoader.getModules()
         .forEach(
             module -> {
@@ -78,6 +82,10 @@ public class Config {
                     .log(Level.WARNING, "Error reloading module '" + module.toString() + "'", e);
               }
             });
+
+    // Folia may run player and chunk refreshes in a different order. Reapply the affected
+    // player's state from the owning region after all module settings have been read.
+    if (RegionTasks.isFolia()) ModesetListener.reconcileReloadedWorlds(plugin);
   }
 
   private static Settings readSettings(FileConfiguration config) {
@@ -136,9 +144,13 @@ public class Config {
       }
     }
 
-    // Iterate over each modeset
+    final Map<String, String> originalNames = new HashMap<>();
     for (String key : modesetsSection.getKeys(false)) {
       final String modesetName = normaliseModesetName(key);
+      final String previous = originalNames.putIfAbsent(modesetName, key);
+      if (previous != null) {
+        errors.add("Duplicate modeset names: '" + previous + "' and '" + key + "'");
+      }
       final Set<String> moduleSet = new HashSet<>();
       for (String moduleName :
           readModuleList(config, modesetsSection.getCurrentPath() + "." + key)) {
@@ -191,8 +203,16 @@ public class Config {
     }
 
     alwaysEnabledModules.addAll(internalModules);
-    if (!config.isConfigurationSection("old-tool-damage.damages")) {
-      throw new IllegalStateException("Expected a mapping in old-tool-damage.damages");
+    for (String path :
+        Arrays.asList(
+            "old-tool-damage.damages",
+            "old-golden-apples.golden-apple-effects",
+            "old-golden-apples.enchanted-golden-apple-effects",
+            "old-potion-effects.potion-durations.drinkable",
+            "old-potion-effects.potion-durations.splash")) {
+      if (!config.isConfigurationSection(path)) {
+        throw new IllegalStateException("Expected a mapping in " + path);
+      }
     }
 
     return new Settings(
@@ -200,11 +220,13 @@ public class Config {
         Collections.unmodifiableMap(modesets),
         alwaysEnabledModules,
         disabledModules,
-        readWorlds(config));
+        readWorlds(config, modesets.keySet()));
   }
 
   public static Set<String> readModuleList(ConfigurationSection config, String path) {
     final Set<String> modules = new LinkedHashSet<>();
+    if (!config.contains(path)) return modules;
+    requireNameList(config, path, path);
     for (String entry : config.getStringList(path)) {
       final String name = normaliseModuleName(entry);
       if (!modules.add(name)) {
@@ -215,26 +237,39 @@ public class Config {
     return modules;
   }
 
-  private static Map<UUID, Set<String>> readWorlds(FileConfiguration config) {
+  private static void requireNameList(ConfigurationSection section, String key, String path) {
+    final Object value = section.get(key);
+    if (!(value instanceof List)
+        || !((List<?>) value).stream().allMatch(String.class::isInstance)) {
+      throw new IllegalStateException("Expected a list of names in " + path);
+    }
+  }
+
+  private static Map<UUID, Set<String>> readWorlds(FileConfiguration config, Set<String> names) {
     final Map<UUID, Set<String>> worlds = new ConcurrentHashMap<>();
     final ConfigurationSection worldsSection = config.getConfigurationSection("worlds");
-    if (worldsSection == null) return worlds;
+    if (worldsSection == null) {
+      if (config.isSet("worlds")) throw new IllegalStateException("Expected a mapping in worlds");
+      return worlds;
+    }
 
     for (String worldName : worldsSection.getKeys(false)) {
-      if (!worldsSection.isSet(worldName) || DEFAULT_WORLD_KEY.equals(worldName)) continue;
+      if (!worldsSection.isSet(worldName)) continue;
+      requireNameList(worldsSection, worldName, "worlds." + worldName);
+      if (DEFAULT_WORLD_KEY.equals(worldName)) continue;
       final World world = Bukkit.getWorld(worldName);
       if (world == null) {
         Messenger.warn(
             "Configured world %s not found. Its settings will apply when it loads.", worldName);
         continue;
       }
-      addWorld(world, worldsSection, worlds);
+      addWorld(world, worldsSection, worlds, names);
     }
 
     if (worldsSection.isSet(DEFAULT_WORLD_KEY)) {
       for (World world : Bukkit.getWorlds()) {
-        if (!worlds.containsKey(world.getUID())) {
-          addWorld(world, worldsSection, worlds);
+        if (!worldsSection.isSet(world.getName())) {
+          addWorld(world, worldsSection, worlds, names);
         }
       }
     }
@@ -243,11 +278,18 @@ public class Config {
 
   public static void addWorld(World world) {
     final Settings settings = active;
-    addWorld(world, settings.config.getConfigurationSection("worlds"), settings.worlds);
+    addWorld(
+        world,
+        settings.config.getConfigurationSection("worlds"),
+        settings.worlds,
+        settings.modesetNames);
   }
 
   private static void addWorld(
-      World world, ConfigurationSection worldsSection, Map<UUID, Set<String>> worlds) {
+      World world,
+      ConfigurationSection worldsSection,
+      Map<UUID, Set<String>> worlds,
+      Set<String> names) {
     if (worldsSection == null) return;
 
     final String worldKey =
@@ -258,16 +300,18 @@ public class Config {
     for (String modesetName : worldsSection.getStringList(worldKey)) {
       allowed.add(normaliseModesetName(modesetName));
     }
+    // An explicitly empty list is unrestricted. A list of only stale names allows no modesets.
+    if (allowed.isEmpty()) {
+      worlds.remove(world.getUID());
+      return;
+    }
+    allowed.retainAll(names);
     worlds.put(world.getUID(), Collections.unmodifiableSet(allowed));
   }
 
   public static Set<String> getAllowedModesets(UUID worldId) {
     final Settings settings = active;
-    final Set<String> worldModesets = settings.worlds.get(worldId);
-    if (worldModesets == null || worldModesets.isEmpty()) {
-      return settings.modesetNames;
-    }
-    return worldModesets;
+    return settings.worlds.getOrDefault(worldId, settings.modesetNames);
   }
 
   public static Set<String> getAllowedModesets(World world) {
@@ -327,11 +371,11 @@ public class Config {
    * @return The default modeset, if found. Otherwise null.
    */
   public static @Nullable Set<String> getDefaultModeset(UUID worldId) {
-    return getDefaultModeset(active, worldId);
+    final Settings settings = active;
+    return getDefaultModeset(settings, settings.worlds.get(worldId));
   }
 
-  private static @Nullable Set<String> getDefaultModeset(Settings settings, UUID worldId) {
-    final Set<String> allowed = settings.worlds.get(worldId);
+  private static @Nullable Set<String> getDefaultModeset(Settings settings, Set<String> allowed) {
     if (allowed == null || allowed.isEmpty()) return null;
 
     return settings.modesets.get(allowed.iterator().next());
@@ -348,11 +392,10 @@ public class Config {
     final Settings settings = active;
     if (settings.disabledModules.contains(normalised)) return false;
     if (settings.alwaysEnabledModules.contains(normalised)) return true;
-    final Set<String> defaultModeset =
-        world == null ? null : getDefaultModeset(settings, world.getUID());
-    return defaultModeset == null
-        ? isModuleInAnyModeset(settings, normalised)
-        : defaultModeset.contains(normalised);
+    final Set<String> allowed = world == null ? null : settings.worlds.get(world.getUID());
+    if (allowed == null) return isModuleInAnyModeset(settings, normalised);
+    final Set<String> defaultModeset = getDefaultModeset(settings, allowed);
+    return defaultModeset != null && defaultModeset.contains(normalised);
   }
 
   /**
