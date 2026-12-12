@@ -27,6 +27,7 @@ import org.bukkit.event.inventory.InventoryDragEvent
 import org.bukkit.event.inventory.InventoryType
 import org.bukkit.event.player.PlayerDropItemEvent
 import org.bukkit.event.player.PlayerItemHeldEvent
+import org.bukkit.event.player.PlayerPickupItemEvent
 import org.bukkit.event.player.PlayerSwapHandItemsEvent
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.java.JavaPlugin
@@ -455,6 +456,33 @@ class AttackRangeIntegrationTest :
                         }
                         AttackRangeOwnershipChecks.assertClean(checkNotNull(chest.getItem(0)))
                         AttackRangeOwnershipChecks.assertRange(player.inventory.itemInMainHand, 6f)
+                    }
+                }
+            } finally {
+                cleanup(actors)
+            }
+        }
+
+        test("attack range applies to a sword picked up into the empty selected slot") {
+            if (!requireRangeApi()) return@test
+            val actors = spawnActors()
+            val player = actors.player
+            try {
+                withModuleState(enabled = true) {
+                    runSync {
+                        player.inventory.setItem(player.inventory.heldItemSlot, null)
+                        val item = player.world.dropItem(player.location, ItemStack(Material.IRON_SWORD))
+                        try {
+                            completeInventoryTransaction {
+                                val event = PlayerPickupItemEvent(player, item, 0)
+                                Bukkit.getPluginManager().callEvent(event)
+                                event.isCancelled shouldBe false
+                                player.inventory.addItem(item.itemStack).isEmpty() shouldBe true
+                            }
+                            AttackRangeOwnershipChecks.assertRange(player.inventory.itemInMainHand, 6f)
+                        } finally {
+                            item.remove()
+                        }
                     }
                 }
             } finally {

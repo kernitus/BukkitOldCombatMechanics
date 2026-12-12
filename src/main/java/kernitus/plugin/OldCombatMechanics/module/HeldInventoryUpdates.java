@@ -19,6 +19,7 @@ import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
+import org.bukkit.event.player.PlayerPickupItemEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.plugin.Plugin;
@@ -95,6 +96,13 @@ final class HeldInventoryUpdates implements Listener {
     if (!active.test(player)) return;
     clearTransferred.accept(event.getItemDrop().getItemStack());
     if (selectedEmpty(player.getInventory())) reconcileLater(player);
+  }
+
+  @SuppressWarnings("deprecation") // Also fired on Paper 1.9, before EntityPickupItemEvent.
+  @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+  public void onPickup(PlayerPickupItemEvent event) {
+    final Player player = event.getPlayer();
+    if (active.test(player) && selectedEmpty(player.getInventory())) reconcileLater(player);
   }
 
   void reconcileLater(Player player) {
