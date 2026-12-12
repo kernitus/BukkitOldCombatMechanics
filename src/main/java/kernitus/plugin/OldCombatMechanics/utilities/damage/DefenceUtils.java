@@ -348,17 +348,9 @@ public class DefenceUtils {
       }
     }
 
-    // Cap at 25
-    totalEpf = Math.min(25, totalEpf);
-
-    // Multiply by random value between 50% and 100%, then round up
-    double multiplier = randomness ? ThreadLocalRandom.current().nextDouble(0.5, 1) : 1.0;
-    totalEpf = (int) Math.ceil(totalEpf * multiplier);
-
-    // Cap at 20
-    totalEpf = Math.min(20, totalEpf);
-
-    return REDUCTION_PER_ARMOUR_POINT * totalEpf;
+    return REDUCTION_PER_ARMOUR_POINT
+        * EnchantmentProtection.effectivePoints(
+            totalEpf, randomness ? bound -> ThreadLocalRandom.current().nextInt(bound) : null);
   }
 
   private static void warnOnUnknownArmourEnchantments(ItemStack armourItem) {
