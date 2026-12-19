@@ -138,7 +138,7 @@ configurations.named("apiSmokeTestCompileClasspath") {
     attributes.attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 25)
 }
 
-val paperApi = "io.papermc.paper:paper-api:26.3.build.273-stable"
+val paperApi = "io.papermc.paper:paper-api:26.3.build.277-stable"
 val packetEventsVersion = "2.14.0"
 
 dependencies {
