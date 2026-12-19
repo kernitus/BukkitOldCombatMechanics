@@ -58,7 +58,7 @@ jobs:
         echo "GAME_VERSIONS=$GAME_VERSIONS" >> "$GITHUB_ENV"
 
     - name: Upload to CurseForge (Bukkit)
-      uses: itsmeow/curseforge-upload@1493c4408b462f2ad8beb600f09c505e0c158397 # v3.1.2
+      uses: itsmeow/curseforge-upload@db1382b7613c1bb2caa8d1b5c9eb038b789e4bd0 # v3.2.2
       with:
         token: ${{ secrets.DBO_UPLOAD_API_TOKEN }}
         project_id: '98233'
