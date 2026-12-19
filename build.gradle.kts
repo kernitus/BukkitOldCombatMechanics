@@ -160,7 +160,7 @@ dependencies {
     // PacketEvents
     implementation("com.github.retrooper:packetevents-spigot:$packetEventsVersion")
     // XSeries
-    implementation("com.github.cryptomorin:XSeries:14.0.0")
+    implementation("com.github.cryptomorin:XSeries:14.1.0")
 
     // For ingametesting
     // Mojang mappings for NMS
