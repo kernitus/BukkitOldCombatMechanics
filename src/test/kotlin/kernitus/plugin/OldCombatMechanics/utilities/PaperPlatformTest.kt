@@ -14,11 +14,11 @@ class PaperPlatformTest :
             PaperPlatform.isAvailable(PaperPlatformTest::class.java.classLoader) shouldBe true
         }
 
-        "rejects a classloader without the Paper marker" {
+        "does not detect Paper without the marker" {
             PaperPlatform.isAvailable(object : ClassLoader(null) {}) shouldBe false
         }
 
-        "rejects an unusable marker without leaking linkage errors" {
+        "does not detect Paper from an unusable marker without leaking linkage errors" {
             val loader =
                 object : ClassLoader(null) {
                     override fun loadClass(name: String): Class<*> = throw NoClassDefFoundError(name)

@@ -7,6 +7,7 @@ package kernitus.plugin.OldCombatMechanics.utilities.damage
 
 import kernitus.plugin.OldCombatMechanics.OCMMain
 import kernitus.plugin.OldCombatMechanics.module.ModulePlayerKnockback
+import kernitus.plugin.OldCombatMechanics.utilities.PaperPlatform
 import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks
 import org.bukkit.Bukkit
 import org.bukkit.entity.Entity
@@ -52,14 +53,69 @@ class ArrowKnockbackCompat(
             owner: UUID,
         ): Entity? = arrow.world.getEntity(owner)?.takeIf(RegionTasks::owns)
 
-        /** Native player attacks expose their pre-hit vector in PlayerVelocityEvent. */
+        /**
+         * Native player attacks expose their pre-hit vector in PlayerVelocityEvent. The attack fires
+         * that event from the player class and the entity tracker fires it from its own, so the
+         * native frame nearest the dispatch tells them apart. Method names vary between obfuscated
+         * releases; these class names do not.
+         */
         @JvmStatic
-        fun immediateMeleeVelocity(): Boolean =
-            Thread.currentThread().stackTrace.any {
-                it.className.startsWith("net.minecraft.") &&
-                    (it.className.endsWith(".EntityHuman") || it.className.endsWith(".Player")) &&
-                    (it.methodName == "d" || it.methodName == "attack" || it.methodName == "causeExtraKnockback")
+        fun immediateMeleeVelocity(): Boolean {
+            val origin =
+                Thread.currentThread().stackTrace.firstOrNull { it.className.startsWith("net.minecraft.") }
+                    ?: return false
+            return origin.className.endsWith(".EntityHuman") || origin.className.endsWith(".Player")
+        }
+
+        /**
+         * One horizontal axis of LivingEntity.knockback's result, from the velocity before the hit
+         * and the event's knockback. Vanilla halves the current velocity and adds the push.
+         */
+        internal fun nativeHorizontal(
+            before: Double,
+            knockback: Double,
+            vector: KnockbackVector,
+        ): Double = if (vector == KnockbackVector.CHANGE) before + knockback else before / 2.0 + knockback
+
+        /**
+         * The vertical axis of LivingEntity.knockback's result. Vanilla lifts a grounded victim to
+         * min(0.4, y / 2 + force), where force is the power after knockback resistance, and leaves
+         * an airborne victim's vertical velocity unchanged.
+         */
+        internal fun nativeVertical(
+            before: Double,
+            knockback: Double,
+            force: Double,
+            grounded: Boolean,
+            vector: KnockbackVector,
+        ): Double =
+            when {
+                vector == KnockbackVector.CHANGE -> before + knockback
+                grounded -> kotlin.math.min(0.4, before / 2.0 + force)
+                else -> before
             }
+
+        private fun nativeResult(
+            before: Vector,
+            knockback: Vector,
+            force: Double,
+            grounded: Boolean,
+            vector: KnockbackVector,
+        ): Vector =
+            Vector(
+                nativeHorizontal(before.x, knockback.x, vector),
+                nativeVertical(before.y, knockback.y, force, grounded, vector),
+                nativeHorizontal(before.z, knockback.z, vector),
+            )
+    }
+
+    /** What the knockback event's vector means on this server. */
+    internal enum class KnockbackVector {
+        /** Paper's events: the native result minus the current velocity. */
+        CHANGE,
+
+        /** Spigot's Bukkit event: the horizontal push alone, unaffected by current velocity or ground contact. */
+        KICK,
     }
 
     private val corrected = Collections.newSetFromMap(Collections.synchronizedMap(WeakHashMap<Projectile, Boolean>()))
@@ -67,6 +123,7 @@ class ArrowKnockbackCompat(
     private class Hook(
         val type: Class<out Event>,
         val paper: Boolean,
+        val vector: KnockbackVector,
     ) {
         val source: Method = type.getMethod(if (paper) "getHitBy" else "getSourceEntity")
         val velocity: Method = type.getMethod(if (paper) "getAcceleration" else "getFinalKnockback")
@@ -93,8 +150,17 @@ class ArrowKnockbackCompat(
     }
 
     init {
-        val bukkit = detect("org.bukkit.event.entity.EntityKnockbackByEntityEvent", false)
-        val paper = detect("com.destroystokyo.paper.event.entity.EntityKnockbackByEntityEvent", true)
+        // Paper fills the Bukkit event's knockback with the change to the victim's velocity;
+        // Spigot fills it with the horizontal push alone.
+        val bukkitVector =
+            if (PaperPlatform.isAvailable(plugin.server.javaClass.classLoader)) {
+                KnockbackVector.CHANGE
+            } else {
+                KnockbackVector.KICK
+            }
+        val bukkit = detect("org.bukkit.event.entity.EntityKnockbackByEntityEvent", false, bukkitVector)
+        val paper =
+            detect("com.destroystokyo.paper.event.entity.EntityKnockbackByEntityEvent", true, KnockbackVector.CHANGE)
         val correction = bukkit ?: paper
         if (correction != null) {
             val listener = object : Listener {}
@@ -124,9 +190,10 @@ class ArrowKnockbackCompat(
     private fun detect(
         name: String,
         paper: Boolean,
+        vector: KnockbackVector,
     ): Hook? =
         try {
-            Hook(Class.forName(name).asSubclass(Event::class.java), paper)
+            Hook(Class.forName(name).asSubclass(Event::class.java), paper, vector)
         } catch (_: ClassNotFoundException) {
             null
         } catch (_: NoSuchMethodException) {
@@ -190,6 +257,8 @@ class ArrowKnockbackCompat(
         val before = victim.velocity
         val input = module.arrowInput(victim, before)
         if (!module.isEnabled(shooter, victim) && input == before) return
+
+        fun strength() = (hook.strength.invoke(event) as Number).toDouble()
         val original =
             if (hook.paper) {
                 // Paper 1.19.2 uses the shooter's current position for this base stage.
@@ -199,12 +268,17 @@ class ArrowKnockbackCompat(
                         .subtract(victim.location.toVector())
                         .setY(0.0)
                 if (direction.lengthSquared() < 1.0E-4) return
-                val strength = (hook.strength.invoke(event) as Number).toDouble()
-                before.clone().multiply(Vector(0.5, 1.0, 0.5)).subtract(direction.normalize().multiply(strength)).also {
-                    if (victim.isOnGround) it.y = kotlin.math.min(0.4, before.y / 2.0 + strength)
-                }
+                val strength = strength()
+                nativeResult(
+                    before,
+                    direction.normalize().multiply(-strength),
+                    strength,
+                    victim.isOnGround,
+                    KnockbackVector.KICK,
+                )
             } else {
-                before.clone().add(hook.raw.invoke(event) as Vector)
+                val force = if (hook.vector == KnockbackVector.KICK) strength() else 0.0
+                nativeResult(before, hook.raw.invoke(event) as Vector, force, victim.isOnGround, hook.vector)
             }
         val wanted =
             if (module.isEnabled(shooter, victim)) {
@@ -212,7 +286,7 @@ class ArrowKnockbackCompat(
             } else {
                 // A modeset-disabled arrow still acts on the preceding corrected melee.
                 // Reconstruct only this supported native boundary, leaving its direction intact.
-                val strength = (hook.strength.invoke(event) as Number).toDouble()
+                val strength = strength()
                 original.clone().add(input.clone().subtract(before).multiply(Vector(0.5, 0.0, 0.5))).also {
                     it.y = if (victim.isOnGround) kotlin.math.min(0.4, input.y / 2.0 + strength) else input.y
                 }

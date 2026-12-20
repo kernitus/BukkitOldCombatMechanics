@@ -15,6 +15,7 @@ import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.entity.AbstractArrow
+import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Player
 import org.bukkit.entity.Projectile
 import org.bukkit.event.Cancellable
@@ -36,6 +37,9 @@ import kotlin.math.sin
 
 private const val BOW_BOOST_FLIGHT_TICKS = 4
 
+// A vanilla bow's use duration, from which Bukkit counts its remaining use ticks down.
+private const val BOW_USE_DURATION = 72000
+
 /** Coordinates independent corrections at the native post-shoot, pre-insertion boundary. */
 class ProjectileLaunchCoordinator(
     private val plugin: OCMMain,
@@ -55,7 +59,8 @@ class ProjectileLaunchCoordinator(
         val projectile: Projectile,
         val player: Player,
         val material: Material,
-        val force: Double,
+        // Null when the bow's draw cannot be established, which leaves its launch speed native.
+        val force: Double?,
         val inherited: Vector?,
         val origin: Location,
     )
@@ -65,6 +70,18 @@ class ProjectileLaunchCoordinator(
     private var throwableAttribution = true
     private var reportedAbsence = false
     private val bowBoostUnavailable = AtomicBoolean()
+    private val bowDrawUnavailable = AtomicBoolean()
+
+    private enum class UseClock { RAISED, REMAINING, NONE }
+
+    // Paper counts the ticks an item has been in use; Bukkit counts the ticks it has left.
+    private val useClock by lazy {
+        when {
+            Reflector.getMethod(LivingEntity::class.java, "getHandRaisedTime", 0) != null -> UseClock.RAISED
+            Reflector.getMethod(LivingEntity::class.java, "getItemInUseTicks", 0) != null -> UseClock.REMAINING
+            else -> UseClock.NONE
+        }
+    }
 
     @Volatile
     private var bowBoost = false
@@ -84,7 +101,7 @@ class ProjectileLaunchCoordinator(
             ) {
                 reportedAbsence = true
                 plugin.logger.info(
-                    "Generic projectile launch modules preserve native launches: this server has no safe native item attribution hook.",
+                    "Projectile launch modules leave thrown projectiles native: this server has no safe native item attribution hook.",
                 )
             }
         }
@@ -236,18 +253,34 @@ class ProjectileLaunchCoordinator(
         return Launch(projectile, player, material, draw, inherited, origin)
     }
 
-    // Some Paper builds report speed (three times the vanilla draw) as event force.
+    // Some builds report speed (three times the vanilla draw) as event force.
     // Identify that exact value from use ticks, independently of other plugins' velocity edits.
+    @Suppress("DEPRECATION") // Paper deprecates Bukkit's remaining-ticks accessor, the only one Spigot has.
     private fun bowDraw(
         player: Player,
         force: Double,
-    ): Double {
-        val charge =
-            try {
-                player.handRaisedTime / 20.0
-            } catch (_: NoSuchMethodError) {
-                return force
+    ): Double? {
+        val drawnTicks =
+            when (useClock) {
+                UseClock.RAISED -> {
+                    player.handRaisedTime
+                }
+
+                UseClock.REMAINING -> {
+                    BOW_USE_DURATION - player.itemInUseTicks
+                }
+
+                UseClock.NONE -> {
+                    // The force units are told apart by how long the bow was drawn.
+                    if (bowDrawUnavailable.compareAndSet(false, true)) {
+                        plugin.logger.warning(
+                            "old-projectile-trajectory leaves bow launches native because this server does not report how long a bow was drawn.",
+                        )
+                    }
+                    return null
+                }
             }
+        val charge = drawnTicks / 20.0
         val speed = (charge * charge + 2 * charge).coerceAtMost(3.0)
         return if (abs(force - speed) < 1e-6) force / 3.0 else force
     }
@@ -274,14 +307,12 @@ class ProjectileLaunchCoordinator(
         val changeOffset = offset.isEnabled(player)
         val removeMovement = relative.isEnabled(player)
         if ((!changeTrajectory && !changeOffset && !removeMovement) || !corrected.add(projectile)) return
-        if (changeTrajectory || removeMovement) {
-            if (inherited != null) {
+        if (inherited != null) {
+            if (changeTrajectory && force != null) {
                 projectile.velocity =
-                    if (changeTrajectory) {
-                        legacyVelocity(launch.origin, material, force).add(if (removeMovement) Vector() else inherited)
-                    } else {
-                        projectile.velocity.subtract(inherited)
-                    }
+                    legacyVelocity(launch.origin, material, force).add(if (removeMovement) Vector() else inherited)
+            } else if (removeMovement) {
+                projectile.velocity = projectile.velocity.subtract(inherited)
             }
         }
         if (changeOffset) {

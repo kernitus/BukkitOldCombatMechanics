@@ -4,7 +4,7 @@
 
 - Keep Bukkit scheduling on ordinary Paper, including legacy versions. On Folia, use the owning region for entities and blocks. Use the existing `RegionTasks` paths for work that crosses platform scheduler boundaries.
 - A player may move, quit, transfer an item or die after global reload publishes new settings but before region cleanup runs. Keep owned-state quit, inventory transfer and death cleanup available through that interval. Item-specific decisions live in [offhand ownership](../../item-mechanics/references/offhand-ownership.md).
-- Release base attack speed and player hit delay only while the live value still matches OCM's last write. Modeset and API changes reconcile hit delay immediately. Reconcile attack speed after accepted inventory changes, weapon breakage, trident launches and respawn. Apply mob immunity when Paper starts tracking the entity in its destination world and restore only owned delays.
+- Release base attack speed and player hit delay only while the live value still matches OCM's last write. Modeset and API changes reconcile hit delay immediately. Reconcile attack speed after accepted inventory changes, weapon breakage, trident launches and respawn. Apply mob immunity when a mob arrives in a world, as [cooldown and immunity](../../combat-calculations/references/cooldown-and-immunity.md) describes, and restore only owned delays.
 
 ## Publication and listener lifetime
 

@@ -7,7 +7,7 @@
 
 ## Native component and active use
 
-- The consumable animation requires a ready packet backend, the Paper component adapter and `sword-blocking.paper-animation`. Clients known to be older than 1.20.5 use the temporary shield. Follow the established unknown-client and resolver-failure policy in the protocol reference below.
+- The consumable animation requires Paper, a ready packet backend, the Paper component adapter and `sword-blocking.paper-animation`. Clients known to be older than 1.20.5 use the temporary shield. Follow the established unknown-client and resolver-failure policy in the protocol reference below.
 - Select the public APIs for component operations, active-use detection and activation independently. Success on the public component path leaves native patch and use adapters lazy. Invoke activation once. Report ordinary errors and reserve fallback for compatibility failures.
 - The owned sword consumable uses a 2,592,000-second duration, the `BLOCK` animation, a silent sound and no consumption particles or effects. Both component adapters suppress food defaults.
 - Mark the owned consumable and clear it only if its value still matches an OCM write. Application and cleanup also recognise the exact marked 1.6-second bread-derived component and the earlier long-duration native form. Preserve explicit removals, defaults and changed foreign overrides. Equal-valued foreign writes are indistinguishable. Return whether application changed the stack so lifecycle listeners can avoid unnecessary inventory writes.

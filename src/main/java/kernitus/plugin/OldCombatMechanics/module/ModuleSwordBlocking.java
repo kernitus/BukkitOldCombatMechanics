@@ -12,6 +12,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
+import kernitus.plugin.OldCombatMechanics.utilities.PaperPlatform;
 import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import kernitus.plugin.OldCombatMechanics.utilities.damage.CombatDamageProvenance;
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector;
@@ -160,6 +161,9 @@ public class ModuleSwordBlocking extends OCMModule {
   }
 
   private void initialisePaperAdapter() {
+    // The component path depends on how Paper stores item components. Other servers can resolve
+    // the same native names without that behaviour, so they use the offhand shield.
+    if (!PaperPlatform.isAvailable(plugin.getServer().getClass().getClassLoader())) return;
     try {
       // Isolate optional modern types from legacy JVM verification. The adapter independently
       // selects
@@ -182,9 +186,8 @@ public class ModuleSwordBlocking extends OCMModule {
       paperApply = null;
       paperClear = null;
       paperIsBlockingSword = null;
-      // Feature-gated warning: only warn when the Paper data component API is present, otherwise
-      // this is a
-      // normal Spigot/non-Paper environment where the Paper path is not expected to work.
+      // Only warn when the Paper data component API is present. Paper versions without it are
+      // not expected to support this path.
       if (isPaperDataComponentApiPresent()) {
         final Throwable root =
             (t instanceof java.lang.reflect.InvocationTargetException

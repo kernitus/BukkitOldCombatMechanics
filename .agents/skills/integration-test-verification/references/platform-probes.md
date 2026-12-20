@@ -2,10 +2,10 @@
 
 ## Startup and PacketEvents
 
-Run `./gradlew platformTest` when changing the platform gate, Java 8 startup or the PacketEvents lifecycle. The independent observer runs even if OCM rejects the server. It checks backend acquisition and readiness, backend and storage release on disable, and absence of backend and API acquisition on rejection.
+Run `./gradlew platformTest` when changing platform detection, Java 8 startup, the PacketEvents lifecycle or how mobs receive `mobDelay`. The independent observer checks backend acquisition and readiness, backend and storage release on disable, the single non-Paper notice and absence of listener registration failures. Without any reload, it also checks that a mob spawned after startup and a mob saved and loaded back with a chunk far from spawn receive `mobDelay`, waiting on the chunk's entity or chunk load and unload events, and that disabling OCM restores only the delays it owns. On servers that load entities separately from chunks, the observer holds each probe chunk with a plugin ticket until its entities have loaded, because a chunk that nothing holds can unload first and drop the pending entity load.
 
 - Set `-PplatformTestVersion=<version>` to choose Paper. Use `-PplatformTestVersion=1.9.4 -PplatformTestJavaVersion=8` for Java 8 startup.
-- Supply `-PplatformTestServerJar=<jar>` for a specific server build. For an unsupported platform check, supply the Spigot or CraftBukkit jar and set `-PplatformTestExpectedPaper=false`.
+- Supply `-PplatformTestServerJar=<jar>` for a specific server build. For a Spigot check, supply its jar and set `-PplatformTestExpectedPaper=false`. The task then copies the plugins into `plugins/` because those servers reject Paper's `--add-plugin` option.
 - The observer requires fresh OCM data under `run/platform-<run-name>`. The run name defaults to the server version. Set `-PplatformTestRunName=<run-name>` for a fresh fixture and `-PplatformTestServerPort=<port>` if the loopback port conflicts.
 - For a real network check with standalone PacketEvents, set `-PplatformTestPacketEventsJar=<jar> -PplatformTestExpectedStandalonePacketEvents=true`. Without those properties the observer tests OCM’s bundled backend.
 - Read the Gradle verdict and the observer’s `plugins/OldCombatMechanicsPlatformObserver/test-results.txt` file in the corresponding run directory.

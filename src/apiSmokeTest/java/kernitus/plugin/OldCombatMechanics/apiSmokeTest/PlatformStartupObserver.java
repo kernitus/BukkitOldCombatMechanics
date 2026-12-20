@@ -15,37 +15,58 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import org.bukkit.Bukkit;
+import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Cow;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
+import org.bukkit.event.Listener;
+import org.bukkit.event.world.ChunkLoadEvent;
+import org.bukkit.event.world.ChunkUnloadEvent;
+import org.bukkit.event.world.EntitiesLoadEvent;
+import org.bukkit.event.world.EntitiesUnloadEvent;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitRunnable;
 
-/** Independent observer: remains enabled when OCM rejects the server. */
+/** Independent observer of OCM startup, packet acquisition and shutdown. */
 public final class PlatformStartupObserver extends JavaPlugin {
   private static final String BUNDLED_PACKET_API =
       "kernitus.plugin.OldCombatMechanics.lib.packetevents.api.";
+  private static final int VANILLA_MOB_DELAY = 20;
+  // Far beyond the spawn chunks every supported version keeps loaded.
+  private static final int PROBE_CHUNK_OFFSET = 32;
   private final List<String> errors = new CopyOnWriteArrayList<>();
-  private int requirementMessages;
+  private volatile int paperNotices;
   private int checks;
   private final Handler handler =
       new Handler() {
         @Override
         public void publish(LogRecord record) {
-          if (record.getThrown() != null)
-            errors.add(record.getMessage() + ": " + record.getThrown());
-          if (String.valueOf(record.getMessage()).contains("OldCombatMechanics requires Paper"))
-            requirementMessages++;
+          final String message = String.valueOf(record.getMessage());
+          if (record.getThrown() != null) errors.add(message + ": " + record.getThrown());
+          // Bukkit logs a missing event class without a throwable and drops the whole listener.
+          if (message.contains("failed to register events")
+              && message.contains("OldCombatMechanics")) errors.add(message);
+          if (message.contains("Paper was not detected")) paperNotices++;
         }
 
         @Override
@@ -66,69 +87,48 @@ public final class PlatformStartupObserver extends JavaPlugin {
         .runTask(
             this,
             () -> {
-              final boolean expected =
+              final boolean expectedPaper =
                   Boolean.parseBoolean(System.getProperty("ocm.platform.expected", "true"));
               final boolean standalonePackets =
                   Boolean.getBoolean("ocm.platform.standalonePackets");
               try {
                 final Plugin ocm = Bukkit.getPluginManager().getPlugin("OldCombatMechanics");
                 require(ocm != null, "OCM was not loaded");
-                require(ocm.isEnabled() == expected, "Unexpected enabled state");
-                require(flag(ocm, "supportedPlatform") == expected, "Unexpected marker result");
+                require(ocm.isEnabled(), "OCM was not enabled");
+                require(
+                    paperNotices == (expectedPaper ? 0 : 1),
+                    "Expected "
+                        + (expectedPaper ? "no" : "one")
+                        + " Paper notice, got "
+                        + paperNotices);
                 final Object packetSupport =
                     ocm.getClass().getMethod("getPacketSupport").invoke(ocm);
+                require(packetSupport != null, "Packet support was not acquired");
+                require(flag(ocm, "storageInitialised"), "Storage was not initialised");
+                require(packetReady(packetSupport), "Packet backend was not ready after startup");
                 require(
-                    (packetSupport != null) == expected, "Unexpected packet support acquisition");
+                    new File(ocm.getDataFolder(), "config.yml").isFile(), "Missing configuration");
                 require(
-                    flag(ocm, "storageInitialised") == expected,
-                    "Unexpected storage initialisation");
-                if (expected) {
-                  require(packetReady(packetSupport), "Packet backend was not ready after startup");
+                    Bukkit.getServicesManager().getRegistrations(ocm).size() > 0,
+                    "Missing public service");
+                final Object selected =
+                    packetSupport.getClass().getMethod("getProviderPlugin").invoke(packetSupport);
+                if (standalonePackets) {
+                  final Plugin provider = Bukkit.getPluginManager().getPlugin("packetevents");
                   require(
-                      new File(ocm.getDataFolder(), "config.yml").isFile(),
-                      "Missing configuration");
+                      provider != null && selected == provider,
+                      "OCM did not select the installed PacketEvents plugin");
                   require(
-                      Bukkit.getServicesManager().getRegistrations(ocm).size() > 0,
-                      "Missing public service");
-                  final Object selected =
-                      packetSupport.getClass().getMethod("getProviderPlugin").invoke(packetSupport);
-                  if (standalonePackets) {
-                    final Plugin provider = Bukkit.getPluginManager().getPlugin("packetevents");
-                    require(
-                        provider != null && selected == provider,
-                        "OCM did not select the installed PacketEvents plugin");
-                    require(
-                        bundledPacketApi(ocm) == null,
-                        "OCM also acquired the bundled PacketEvents API");
-                    observeExternalPackets(ocm, packetSupport, provider);
-                    return;
-                  }
-                  require(selected == null, "Unexpected standalone PacketEvents selection");
-                  final Object bundledApi = bundledPacketApi(ocm);
-                  require(bundledApi != null, "Bundled PacketEvents API was not acquired");
-                  observeBundledPackets(ocm, packetSupport, bundledApi);
+                      bundledPacketApi(ocm) == null,
+                      "OCM also acquired the bundled PacketEvents API");
+                  observeExternalPackets(ocm, packetSupport, provider, expectedPaper);
                   return;
-                } else {
-                  require(bundledPacketApi(ocm) == null, "Rejected startup acquired a packet API");
-                  require(
-                      HandlerList.getRegisteredListeners(ocm).isEmpty(),
-                      "Rejected startup registered listeners");
-                  require(
-                      Bukkit.getScheduler().getPendingTasks().stream()
-                          .noneMatch(task -> task.getOwner() == ocm),
-                      "Rejected startup scheduled work");
-                  require(!ocm.getDataFolder().exists(), "Rejected startup created plugin data");
-                  require(
-                      Bukkit.getServicesManager().getRegistrations(ocm).isEmpty(),
-                      "Rejected startup registered services");
-                  require(
-                      ocm.getClass().getMethod("getInstance").invoke(null) == null,
-                      "Rejected startup set the singleton");
-                  require(
-                      requirementMessages == 1,
-                      "Expected exactly one Paper requirement message, got " + requirementMessages);
                 }
-                pass(false, "none");
+                require(selected == null, "Unexpected standalone PacketEvents selection");
+                final Object bundledApi = bundledPacketApi(ocm);
+                require(bundledApi != null, "Bundled PacketEvents API was not acquired");
+                observeBundledPackets(ocm, packetSupport, bundledApi, expectedPaper);
+                return;
               } catch (Throwable failure) {
                 write("FAIL", failure.toString());
               }
@@ -136,7 +136,8 @@ public final class PlatformStartupObserver extends JavaPlugin {
             });
   }
 
-  private void observeBundledPackets(Plugin ocm, Object packetSupport, Object api) {
+  private void observeBundledPackets(
+      Plugin ocm, Object packetSupport, Object api, boolean expectedPaper) {
     final int port = Bukkit.getPort();
     Bukkit.getScheduler()
         .runTaskAsynchronously(
@@ -148,8 +149,9 @@ public final class PlatformStartupObserver extends JavaPlugin {
                 require(
                     bundledApiSawStatus(api, client.getLocalPort()),
                     "Bundled PacketEvents missed the status connection");
-                disableOcmOnServerThread(ocm, packetSupport);
-                pass(true, "bundled");
+                checkChunkLoadedMob(ocm);
+                disableOcmOnServerThread(ocm, packetSupport, expectedPaper);
+                pass(expectedPaper, "bundled");
               } catch (Throwable failure) {
                 write("FAIL", failure.toString());
               } finally {
@@ -180,7 +182,8 @@ public final class PlatformStartupObserver extends JavaPlugin {
     return false;
   }
 
-  private void observeExternalPackets(Plugin ocm, Object packetSupport, Plugin provider) {
+  private void observeExternalPackets(
+      Plugin ocm, Object packetSupport, Plugin provider, boolean expectedPaper) {
     final int port = Bukkit.getPort();
     final String version = provider.getDescription().getVersion();
     final ClassLoader pluginLoader = ocm.getClass().getClassLoader();
@@ -200,7 +203,8 @@ public final class PlatformStartupObserver extends JavaPlugin {
                 require(
                     observer.seesStatusResponse(port),
                     "Standalone listener missed the status response before disabling OCM");
-                disableOcmOnServerThread(ocm, packetSupport);
+                checkChunkLoadedMob(ocm);
+                disableOcmOnServerThread(ocm, packetSupport, expectedPaper);
                 require(observer.isReady(), "Disabling OCM stopped standalone PacketEvents");
                 require(
                     !observer.dispatchesTo(pluginLoader),
@@ -208,7 +212,7 @@ public final class PlatformStartupObserver extends JavaPlugin {
                 require(
                     observer.seesStatusResponse(port),
                     "Standalone listener missed the status response after disabling OCM");
-                pass(true, "standalone " + version);
+                pass(expectedPaper, "standalone " + version);
               } catch (Throwable failure) {
                 write("FAIL", failure.toString());
               } finally {
@@ -254,7 +258,9 @@ public final class PlatformStartupObserver extends JavaPlugin {
             + "\n");
   }
 
-  private void disableOcmOnServerThread(Plugin ocm, Object packetSupport) throws Exception {
+  private void disableOcmOnServerThread(Plugin ocm, Object packetSupport, boolean expectedPaper)
+      throws Exception {
+    holdProbeChunk();
     Bukkit.getScheduler()
         .callSyncMethod(
             this,
@@ -264,15 +270,14 @@ public final class PlatformStartupObserver extends JavaPlugin {
               final Cow owned = world.spawn(location, Cow.class);
               final Cow foreign = world.spawn(location, Cow.class);
               try {
-                final int vanillaDelay = 20;
-                final int configuredDelay =
-                    ((JavaPlugin) ocm).getConfig().getInt("attack-frequency.mobDelay");
                 require(
-                    configuredDelay != vanillaDelay,
-                    "Probe requires a change to native mob immunity");
+                    owned.isValid() && foreign.isValid(),
+                    "Probe mobs were not added to a tracked chunk");
+                final int configuredDelay = configuredMobDelay(ocm);
+                // No reload runs between enabling OCM and these spawns.
                 require(
                     owned.getMaximumNoDamageTicks() == configuredDelay,
-                    "OCM did not set the mob delay");
+                    "OCM did not set the delay of a mob spawned after startup");
                 require(
                     foreign.getMaximumNoDamageTicks() == configuredDelay,
                     "OCM did not set the control mob delay");
@@ -285,7 +290,7 @@ public final class PlatformStartupObserver extends JavaPlugin {
                     !packetReady(packetSupport), "Packet backend remained ready after shutdown");
                 require(!flag(ocm, "storageInitialised"), "Storage shutdown did not finish");
                 require(
-                    owned.getMaximumNoDamageTicks() == vanillaDelay,
+                    owned.getMaximumNoDamageTicks() == VANILLA_MOB_DELAY,
                     "OCM left its hit delay on a loaded mob after shutdown");
                 require(
                     foreign.getMaximumNoDamageTicks() == foreignDelay,
@@ -297,6 +302,260 @@ public final class PlatformStartupObserver extends JavaPlugin {
               return null;
             })
         .get(10, TimeUnit.SECONDS);
+  }
+
+  private static int configuredMobDelay(Plugin ocm) {
+    final int configured = ((JavaPlugin) ocm).getConfig().getInt("attack-frequency.mobDelay");
+    if (configured == VANILLA_MOB_DELAY) {
+      throw new IllegalStateException("Probe requires a change to native mob immunity");
+    }
+    return configured;
+  }
+
+  /**
+   * Saves a mob with its chunk and loads it back. The native hit delay is not saved, so the
+   * restored mob starts with the vanilla value until OCM applies its own.
+   */
+  private void checkChunkLoadedMob(Plugin ocm) throws Exception {
+    final int configuredDelay = configuredMobDelay(ocm);
+    final World world = Bukkit.getWorlds().get(0);
+    final boolean separateEntities = entitiesLoadSeparately();
+    final ChunkProbe probe =
+        onServerThread(
+            () -> {
+              final Location spawn = world.getSpawnLocation();
+              final int x = (spawn.getBlockX() >> 4) + PROBE_CHUNK_OFFSET;
+              final int z = spawn.getBlockZ() >> 4;
+              final ChunkProbe created =
+                  separateEntities
+                      ? new EntityChunkProbe(this, world, x, z)
+                      : new BlockChunkProbe(world, x, z);
+              Bukkit.getPluginManager().registerEvents(created, this);
+              return created;
+            });
+    try {
+      final CompletableFuture<List<Entity>> firstLoad = probe.expectLoad();
+      final CompletableFuture<List<Entity>> unload = probe.expectUnload();
+      // Separate entity loading must finish before a spawned mob is saved. Older servers can
+      // queue an idle chunk for unloading on the next tick, so they load, spawn and unload in one
+      // task. Unloading may complete in a later tick, which the unload event reports.
+      if (separateEntities) {
+        onServerThread(probe::load);
+        await(firstLoad);
+      }
+      final UUID mob =
+          onServerThread(
+              () -> {
+                if (!separateEntities) probe.load();
+                final UUID id = world.spawn(probe.centre(), Cow.class).getUniqueId();
+                probe.unload();
+                return id;
+              });
+      require(containsEntity(await(unload), mob), "Probe mob was not saved with its chunk");
+
+      final CompletableFuture<List<Entity>> reload = probe.expectLoad();
+      onServerThread(probe::load);
+      final List<Entity> loaded = await(reload);
+      onServerThread(
+          () -> {
+            LivingEntity restored = null;
+            for (Entity entity : loaded) {
+              if (entity.getUniqueId().equals(mob)) restored = (LivingEntity) entity;
+            }
+            require(restored != null, "Probe mob was not loaded back with its chunk");
+            final int delay = restored.getMaximumNoDamageTicks();
+            restored.remove();
+            probe.unload();
+            require(
+                delay == configuredDelay,
+                "OCM did not set the delay of a mob loaded with its chunk, got " + delay);
+            return null;
+          });
+    } finally {
+      HandlerList.unregisterAll(probe);
+    }
+  }
+
+  private static boolean entitiesLoadSeparately() {
+    try {
+      Class.forName("org.bukkit.event.world.EntitiesLoadEvent");
+      return true;
+    } catch (ClassNotFoundException chunkLoadAddsEntities) {
+      return false;
+    }
+  }
+
+  private static boolean containsEntity(List<Entity> entities, UUID id) {
+    for (Entity entity : entities) {
+      if (entity.getUniqueId().equals(id)) return true;
+    }
+    return false;
+  }
+
+  private <T> T onServerThread(Callable<T> action) throws Exception {
+    // Only guards against a hang; the task may generate the probe chunk.
+    return Bukkit.getScheduler().callSyncMethod(this, action).get(60, TimeUnit.SECONDS);
+  }
+
+  private static <T> T await(CompletableFuture<T> event) throws Exception {
+    // Only guards against a hang; completion comes from the server's chunk event.
+    return event.get(60, TimeUnit.SECONDS);
+  }
+
+  /** Completes on the server thread when the probe chunk's entities load or unload. */
+  private abstract static class ChunkProbe implements Listener {
+    final World world;
+    final int x;
+    final int z;
+    private volatile CompletableFuture<List<Entity>> loadFuture = new CompletableFuture<>();
+    private volatile CompletableFuture<List<Entity>> unloadFuture = new CompletableFuture<>();
+
+    ChunkProbe(World world, int x, int z) {
+      this.world = world;
+      this.x = x;
+      this.z = z;
+    }
+
+    Void load() {
+      if (!world.loadChunk(x, z, true)) throw new IllegalStateException("Probe chunk did not load");
+      return null;
+    }
+
+    /** Saves and unloads the chunk so that the server reports the unload. */
+    void unload() {
+      world.unloadChunk(x, z, true);
+    }
+
+    Location centre() {
+      final int blockX = (x << 4) + 8;
+      final int blockZ = (z << 4) + 8;
+      return new Location(
+          world, blockX + 0.5, world.getHighestBlockYAt(blockX, blockZ) + 1, blockZ + 0.5);
+    }
+
+    CompletableFuture<List<Entity>> expectLoad() {
+      return loadFuture = new CompletableFuture<>();
+    }
+
+    CompletableFuture<List<Entity>> expectUnload() {
+      return unloadFuture = new CompletableFuture<>();
+    }
+
+    final void loaded(Chunk chunk, List<Entity> entities) {
+      if (matches(chunk)) loadFuture.complete(new ArrayList<>(entities));
+    }
+
+    final void unloaded(Chunk chunk, List<Entity> entities) {
+      if (matches(chunk)) unloadFuture.complete(new ArrayList<>(entities));
+    }
+
+    private boolean matches(Chunk chunk) {
+      return chunk.getWorld().equals(world) && chunk.getX() == x && chunk.getZ() == z;
+    }
+  }
+
+  /** Registered after OCM, so its listeners at the same priority have already run. */
+  private static final class EntityChunkProbe extends ChunkProbe {
+    private final Plugin owner;
+
+    EntityChunkProbe(Plugin owner, World world, int x, int z) {
+      super(world, x, z);
+      this.owner = owner;
+    }
+
+    /**
+     * Entities load after the chunk. A chunk that nothing holds can unload first and drop the
+     * pending entity load, so hold it until the probe unloads it.
+     */
+    @Override
+    Void load() {
+      world.addPluginChunkTicket(x, z, owner);
+      return super.load();
+    }
+
+    @Override
+    void unload() {
+      world.removePluginChunkTicket(x, z, owner);
+      super.unload();
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onEntitiesLoad(EntitiesLoadEvent event) {
+      loaded(event.getChunk(), event.getEntities());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onEntitiesUnload(EntitiesUnloadEvent event) {
+      unloaded(event.getChunk(), event.getEntities());
+    }
+  }
+
+  /** Servers without separate entity loading add a chunk's entities before ChunkLoadEvent. */
+  private static final class BlockChunkProbe extends ChunkProbe {
+    BlockChunkProbe(World world, int x, int z) {
+      super(world, x, z);
+    }
+
+    /**
+     * Before 1.12, World.unloadChunk removes the chunk without ChunkUnloadEvent. A queued unload
+     * fires the event and saves the chunk on a later tick on every server without entity events.
+     */
+    @Override
+    void unload() {
+      world.unloadChunkRequest(x, z);
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onChunkLoad(ChunkLoadEvent event) {
+      loaded(event.getChunk(), Arrays.asList(event.getChunk().getEntities()));
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onChunkUnload(ChunkUnloadEvent event) {
+      unloaded(event.getChunk(), Arrays.asList(event.getChunk().getEntities()));
+    }
+  }
+
+  /**
+   * Servers leave a new mob outside the world's entity list while its chunk is not loaded far
+   * enough: without players or spawn chunks, or while the spawn chunk's stored entities are still
+   * loading after startup. Hold the probe chunk and wait until it ticks entities or, where the API
+   * has no chunk load level, until its entities have loaded. Plugin tickets end when the observer
+   * stops. Servers without separate entity loading add a chunk's entities with the chunk and keep
+   * their spawn chunks loaded, so they need no hold.
+   */
+  private void holdProbeChunk() throws Exception {
+    final boolean loadLevel = hasMethod(Chunk.class, "getLoadLevel");
+    if (!loadLevel && !entitiesLoadSeparately()) return;
+    final CompletableFuture<Void> ready = new CompletableFuture<>();
+    Bukkit.getScheduler()
+        .runTask(
+            this,
+            () -> {
+              final Chunk chunk = Bukkit.getWorlds().get(0).getSpawnLocation().getChunk();
+              chunk.addPluginChunkTicket(this);
+              new BukkitRunnable() {
+                @Override
+                public void run() {
+                  if (loadLevel
+                      ? chunk.getLoadLevel() != Chunk.LoadLevel.ENTITY_TICKING
+                      : !chunk.isEntitiesLoaded()) return;
+                  cancel();
+                  ready.complete(null);
+                }
+              }.runTaskTimer(this, 0L, 1L);
+            });
+    // Only guards against a hang; readiness comes from the chunk's load state.
+    ready.get(60, TimeUnit.SECONDS);
+  }
+
+  private static boolean hasMethod(Class<?> type, String name) {
+    try {
+      type.getMethod(name);
+      return true;
+    } catch (NoSuchMethodException absent) {
+      return false;
+    }
   }
 
   private static Object bundledPacketApi(Plugin ocm) throws Exception {

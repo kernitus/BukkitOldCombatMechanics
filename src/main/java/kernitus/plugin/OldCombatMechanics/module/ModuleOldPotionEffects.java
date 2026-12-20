@@ -42,6 +42,7 @@ import org.bukkit.event.block.BlockDispenseEvent;
 import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerItemConsumeEvent;
+import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.PotionMeta;
 import org.bukkit.plugin.EventExecutor;
@@ -446,7 +447,13 @@ public class ModuleOldPotionEffects extends OCMModule {
       if (meta == null) return false;
       meta.addCustomEffect(new PotionEffect(weakness, 20, -1), true);
       item.setItemMeta(meta);
-      final PotionMeta updated = (PotionMeta) item.getItemMeta();
+      // A plain Bukkit stack can keep its meta unconverted. Storing it in a server inventory
+      // builds the effect through the same native constructor that live effects use.
+      final Inventory inventory = Bukkit.createInventory(null, 9);
+      inventory.setItem(0, item);
+      final ItemStack stored = inventory.getItem(0);
+      if (stored == null) return false;
+      final PotionMeta updated = (PotionMeta) stored.getItemMeta();
       if (updated == null) return false;
       final PotionEffect effect =
           updated.getCustomEffects().stream()

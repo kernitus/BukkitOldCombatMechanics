@@ -13,7 +13,7 @@ description: Select, run, author and triage live Paper and Folia integration tes
 ## Choose a reference
 
 - For Gradle commands, Java selection, Kotest filters, backend variants and compact results, see [Server matrix](references/server-matrix.md).
-- For Java 8 startup, unsupported platform rejection, real network checks, API smoke or Folia observers, see [Platform probes](references/platform-probes.md).
+- For Java 8 startup, Spigot startup, real network checks, API smoke or Folia observers, see [Platform probes](references/platform-probes.md).
 - For fake players, native entity ticks, command damage and synthetic packet events, see [Native fixtures](references/native-fixtures.md).
 
 ## Related skills

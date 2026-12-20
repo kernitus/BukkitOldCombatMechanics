@@ -874,7 +874,7 @@ tasks.register("integrationTestMatrix") {
     dependsOn(integrationTestMatrixTasks)
 }
 
-// Independent startup observer has no dependency on OCM and can verify rejected platforms.
+// Independent startup observer has no dependency on OCM and checks Paper and non-Paper startup.
 val platformObserverJarTask =
     tasks.register<Jar>("platformObserverJar") {
         archiveClassifier.set("platform-observer")
@@ -894,6 +894,7 @@ val platformStandalonePackets =
         .gradleProperty(
             "platformTestExpectedStandalonePacketEvents",
         ).getOrElse("false")
+val platformExpectedPaper = providers.gradleProperty("platformTestExpectedPaper").getOrElse("true").toBoolean()
 val platformProperties =
     tasks.register<WriteProperties>("writePlatformProperties") {
         destinationFile.set(platformRunDir.resolve("server.properties"))
@@ -902,6 +903,10 @@ val platformProperties =
         property("server-port", providers.gradleProperty("platformTestServerPort").getOrElse("25575"))
         property("view-distance", 2)
         property("spawn-protection", 0)
+        // An idle server stops ticking, which would stall the observer's chunk events.
+        property("pause-when-empty-seconds", -1)
+        // Spigot crashes when a structure event from chunk generation fires during shutdown.
+        property("generate-structures", false)
     }
 val platformRun =
     tasks.register<RunServer>("runPlatformServer") {
@@ -912,7 +917,7 @@ val platformRun =
         jvmArgs(
             "-Dcom.mojang.eula.agree=true",
             "-DIReallyKnowWhatIAmDoingISwear=true",
-            "-Docm.platform.expected=${providers.gradleProperty("platformTestExpectedPaper").getOrElse("true")}",
+            "-Docm.platform.expected=$platformExpectedPaper",
             "-Docm.platform.standalonePackets=$platformStandalonePackets",
         )
         javaLauncher.set(
@@ -930,6 +935,8 @@ val platformRun =
         )
         pluginJars.from(shadowJarTask.flatMap { it.archiveFile }, platformObserverJarTask.flatMap { it.archiveFile })
         platformPacketEventsJar.orNull?.let { pluginJars.from(it) }
+        // Spigot and CraftBukkit reject Paper's --add-plugin option, so copy the jars into plugins/.
+        if (!platformExpectedPaper) legacyPluginLoading()
         doFirst {
             // Refuse old plugin state: callers must choose a fresh fixture directory.
             if (platformRunDir.resolve("plugins/OldCombatMechanics").exists()) {

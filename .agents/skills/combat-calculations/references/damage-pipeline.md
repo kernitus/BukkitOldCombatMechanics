@@ -23,6 +23,7 @@
 
 - Keep recognised native sweep damage as the offensive starting value and leave the neutral tool, potion and critical components unchanged. The shared pipeline still dispatches the custom OCM event and applies defence, blocking, immunity and overdamage. Custom base edits apply. Cancelling the custom event leaves the original Bukkit damage unchanged.
 - Native Sweeping Edge retains the server's weapon basis even when OCM changes primary hit damage. Servers without a distinct sweep damage cause retain the legacy reconstruction. The 1.9 shared-cause path can miscalculate secondary damage with Strength or Weakness. Keep native controls and strict assertions.
+- Spigot builds from at least 1.21.11 have the sweep cause but report secondary sweep hits as `ENTITY_ATTACK`, so the damage pipeline treats them as primary melee hits. Off Paper, until the server marks a sweep that follows a recorded primary hit, `disable-sword-sweep` also cancels a sword hit on a different victim that follows the attacker's first uncancelled hit before their next arm swing and within the same tick. It does not compare damage, because modern sweep damage depends on attack strength, attributes and damage enchantments, and it neither records nor cancels hits dealt through Bukkit's damage API, OCM's rod damage included. Paper marks sweep hits itself, so the cause alone decides there and the Paper integration suite does not reach this path; verify it on a real Spigot server.
 
 ## Numerical controls
 

@@ -8,6 +8,8 @@ package kernitus.plugin.OldCombatMechanics.module;
 import io.papermc.paper.datacomponent.DataComponentTypes;
 import io.papermc.paper.datacomponent.item.Equippable;
 import io.papermc.paper.event.player.PlayerSwapWithEquipmentSlotEvent;
+import java.lang.reflect.Method;
+import java.util.Objects;
 import java.util.function.Function;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
 import kernitus.plugin.OldCombatMechanics.utilities.CompatibilityCapabilities;
@@ -21,6 +23,8 @@ import org.bukkit.event.block.Action;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.inventory.meta.components.EquippableComponent;
 
 /** Prevents right-click armour replacements while allowing empty slots to be filled. */
 public class ModuleDisableArmourSwapping extends OCMModule {
@@ -48,6 +52,11 @@ public class ModuleDisableArmourSwapping extends OCMModule {
         || slot == EquipmentSlot.CHEST
         || slot == EquipmentSlot.LEGS
         || slot == EquipmentSlot.FEET;
+  }
+
+  private static EquipmentSlot materialSlot(ItemStack item) {
+    // Block items such as heads and pumpkins equip only through their component.
+    return item.getType().isBlock() ? null : item.getType().getEquipmentSlot();
   }
 
   private static boolean hasItem(ItemStack item) {
@@ -99,8 +108,43 @@ public class ModuleDisableArmourSwapping extends OCMModule {
         PaperComponents.swappableSlot(new ItemStack(Material.LEATHER_HELMET));
         return PaperComponents::swappableSlot;
       } catch (NoClassDefFoundError | IncompatibleClassChangeError unavailable) {
-        return item -> item.getType().isBlock() ? null : item.getType().getEquipmentSlot();
+        // Fall through to the Bukkit item meta component.
       }
+      try {
+        MetaComponents.probe();
+        return MetaComponents::swappableSlot;
+      } catch (NoClassDefFoundError | IncompatibleClassChangeError unavailable) {
+        return ModuleDisableArmourSwapping::materialSlot;
+      }
+    }
+  }
+
+  /** Reads the equippable component through Bukkit item meta, which reports only item patches. */
+  private static final class MetaComponents {
+    // Spigot exposes the consumable component on item meta; Paper uses its data components.
+    private static final Method HAS_CONSUMABLE =
+        Reflector.getMethod(ItemMeta.class, "hasConsumable", 0);
+
+    private static void probe() {
+      Objects.requireNonNull(new ItemStack(Material.STONE).getItemMeta()).hasEquippable();
+    }
+
+    private static EquipmentSlot swappableSlot(ItemStack item) {
+      if (!item.hasItemMeta()) return ModuleDisableArmourSwapping.materialSlot(item);
+      final ItemMeta meta = item.getItemMeta();
+      final EquipmentSlot slot;
+      if (meta.hasEquippable()) {
+        final EquippableComponent equippable = meta.getEquippable();
+        slot = equippable.isSwappable() ? equippable.getSlot() : null;
+      } else {
+        slot = ModuleDisableArmourSwapping.materialSlot(item);
+      }
+      // Consuming takes precedence over swapping in native item use.
+      return slot != null && hasConsumable(meta) ? null : slot;
+    }
+
+    private static boolean hasConsumable(ItemMeta meta) {
+      return HAS_CONSUMABLE != null && Reflector.<Boolean>invokeMethod(HAS_CONSUMABLE, meta);
     }
   }
 

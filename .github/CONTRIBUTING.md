@@ -16,7 +16,7 @@ New classes should be written in Kotlin by default. If you are modifying an exis
 ## Local setup
 Build with JDK 25. All source sets compile against the pinned Paper API; main Java and Kotlin output remains Java 8 bytecode. The JVM that runs each test server is a separate choice dictated by that server and the test harness.
 
-Runtime support requires Paper or compatible forks. Prefer supported public APIs and detect optional capabilities independently. A successful public path must never initialise an internal fallback. Keep legacy adapters lazy where public APIs cannot provide equivalent behaviour; document the precise gap in the [public API audit](../.agents/skills/compatibility-strategy/references/public-api-audit.md).
+Runtime support covers Paper, its compatible forks and Spigot. Features that need a Paper API must fail closed without it. Prefer supported public APIs and detect optional capabilities independently. A successful public path must never initialise an internal fallback. Keep legacy adapters lazy where public APIs cannot provide equivalent behaviour; document the precise gap in the [public API audit](../.agents/skills/compatibility-strategy/references/public-api-audit.md).
 
 Install [pre-commit](https://pre-commit.com/) with your preferred Python package manager, for example:
 

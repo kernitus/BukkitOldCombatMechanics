@@ -9,7 +9,7 @@ Trace when the affected state is acquired, published and released. Check both or
 
 ## Choose a reference
 
-- For the platform gate, PacketEvents backend, plugin hooks, player storage or updater, read [startup and shutdown](references/startup-and-shutdown.md).
+- For platform detection, the PacketEvents backend, plugin hooks, player storage or updater, read [startup and shutdown](references/startup-and-shutdown.md).
 - For region ownership, config publication, listener registration or disable and reload races, read [Folia and reload](references/folia-and-reload.md).
 
 ## Related skills

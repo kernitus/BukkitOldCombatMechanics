@@ -2,13 +2,18 @@
 
 Keep guidance current in the same change as the behaviour it describes. Put repository-wide rules and skill routing here, workflow decisions in the relevant `SKILL.md`, and specialist detail in a linked reference. Give each rule one home. Leave completed investigations, run reports and temporary release instructions out of maintained guidance.
 
-**Update [README.md](README.md) in the same change** whenever you add, change or remove user-facing features, configuration options, commands or supported platforms. Include new modules in the configurable features list.
+## Documentation
+
+- Every document, guidance file and comment describes the system as it is now: what it does, what it requires and how to use it. Leave out how it got there. OCM release boundaries, migration narratives, change announcements, investigation notes, test runs and validation matrices belong in the commit subject and the generated [changelog](CHANGELOG.md), nowhere else. Rewrite a sentence that only makes sense to someone who knew the previous behaviour.
+- [README.md](README.md) is a concise showcase of what the plugin offers to a server owner deciding whether to install it. Update it in the same change when a feature, module, command or supported platform is added, removed or renamed. A new module gets one line in the configurable features list: its name and a short phrase saying what it lets the owner do.
+- Keep option names, defaults, permission nodes, edge cases, fallbacks, version-specific internals and test coverage out of the README. Explain options in [config.yml](src/main/resources/config.yml) comments, permissions in `plugin.yml` and integration detail in [API.md](API.md). A change to how an existing feature behaves needs a README edit only when the one-line description becomes wrong.
+- A README edit that adds a second sentence to a feature entry, or a paragraph to any section, is in the wrong document. Move the detail to its proper home and shorten the entry.
 
 ## Repository rules
 
 - Use British English. Follow [the contribution guide](.github/CONTRIBUTING.md) and prefer Kotlin for new classes where practical.
 - Keep changes simple. Reuse existing modules and adapters, avoid repeated work on hot paths and measure performance claims against the expected workload.
-- OldCombatMechanics requires Paper or a compatible fork. Plain Spigot and CraftBukkit are rejected at startup. Use Bukkit scheduling on ordinary Paper and the owning region for entity and block operations on Folia.
+- OldCombatMechanics runs on Paper, compatible forks and Spigot. Paper is the tested platform. A feature that needs a Paper API must detect that API, fail closed without it and carry a `Requires Paper` note in `config.yml`. Use Bukkit scheduling on servers without regions and the owning region for entity and block operations on Folia.
 - Build with JDK 25 using the Gradle wrapper and pinned Paper API. Production Java and Kotlin must compile against the Java 8 API. Keep parallel Kotlin code generation enabled.
 - Prefer supported public Bukkit, Spigot or Paper APIs. Detect capabilities independently because forks can backport them. Use NMS, reflection or packets only for documented gaps. Load fallbacks lazily and isolate failures so working public paths and unrelated features remain available.
 - Keep PacketEvents types behind the adapters shared by the standalone plugin and the relocated bundled copy.

@@ -16,5 +16,5 @@
 
 ## Armour swapping
 
-- `disable-armour-swapping` is opt-in. Veto the native equipment swap event when available. On earlier servers with vanilla swapping, deny held-item use for occupied slots. Preserve block interaction, empty-slot equipping and inventory transfers.
+- `disable-armour-swapping` is opt-in. Veto the native equipment swap event when available. On earlier servers with vanilla swapping, deny held-item use for occupied slots. Take the swap slot from Paper's equippable data component, else from the equippable component in Bukkit item meta, else from the material, where block materials never swap. Preserve block interaction, empty-slot equipping and inventory transfers.
 - Config version 80 assigns the module to `disabled_modules` when unassigned. On servers without a YAML comment API, a version 79 config can apply only the new assignment in memory unless a rewrite is forced. See [module-config-change](../../module-config-change/SKILL.md) before changing this migration.

@@ -12,6 +12,8 @@ import kernitus.plugin.OldCombatMechanics.utilities.Messenger;
 import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
+import org.bukkit.World;
+import org.bukkit.entity.HumanEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -24,6 +26,7 @@ import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
+import org.jetbrains.annotations.NotNull;
 
 /**
  * Applies the 1.8-style attack range (reach + hitbox margin) to melee weapons when Paper exposes
@@ -38,6 +41,8 @@ public class ModuleAttackRange extends OCMModule implements Listener {
 
   private final HeldInventoryUpdates inventoryUpdates;
   private boolean supported;
+  private String unsupportedReason;
+  private boolean reportedUnsupported;
   private volatile AttackRange settings;
 
   private PaperAttackRangeAdapter paperAdapter;
@@ -61,13 +66,24 @@ public class ModuleAttackRange extends OCMModule implements Listener {
       supported = true;
     } catch (Throwable t) {
       supported = false;
-      Messenger.warn(
-          "Attack range data-component API not available; module disabled. Required Paper data-component classes or methods were not detected. ("
-              + t.getClass().getSimpleName()
-              + ": "
-              + t.getMessage()
-              + ")");
+      unsupportedReason = t.getClass().getSimpleName() + ": " + t.getMessage();
     }
+  }
+
+  // Without the component API the module can never act, so it is never reported as enabled.
+  @Override
+  public boolean isEnabled() {
+    return supported && super.isEnabled();
+  }
+
+  @Override
+  public boolean isEnabled(World world) {
+    return supported && super.isEnabled(world);
+  }
+
+  @Override
+  public boolean isEnabled(@NotNull HumanEntity humanEntity) {
+    return supported && super.isEnabled(humanEntity);
   }
 
   /**
@@ -85,7 +101,17 @@ public class ModuleAttackRange extends OCMModule implements Listener {
 
   @Override
   public void reload() {
-    if (!supported) return;
+    if (!supported) {
+      // Only an operator who assigned the module needs to know why it does nothing.
+      if (!reportedUnsupported && super.isEnabled()) {
+        reportedUnsupported = true;
+        Messenger.warn(
+            "attack-range requires Paper 1.21.11+ and stays inactive: the attack range data-component API was not found. ("
+                + unsupportedReason
+                + ")");
+      }
+      return;
+    }
 
     settings =
         new AttackRange(

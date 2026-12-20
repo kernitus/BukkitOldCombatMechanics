@@ -12,6 +12,7 @@ import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import kernitus.plugin.OldCombatMechanics.OCMMain;
+import kernitus.plugin.OldCombatMechanics.utilities.CompatibilityCapabilities;
 import kernitus.plugin.OldCombatMechanics.utilities.Config;
 import kernitus.plugin.OldCombatMechanics.utilities.RegionTasks;
 import org.bukkit.Bukkit;
@@ -21,19 +22,32 @@ import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
+import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
+import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.event.world.ChunkLoadEvent;
+import org.bukkit.event.world.EntitiesLoadEvent;
 
 public class ModuleAttackFrequency extends OCMModule {
+
+  // Paper's event reports every mob entering a world. Elsewhere spawn and load events report most
+  // arrivals, but not a mob moved between worlds where the transfer fires no spawn event.
+  private static final boolean ENTITY_ADD_EVENT_AVAILABLE =
+      CompatibilityCapabilities.isBukkitClassAvailable(
+          "com.destroystokyo.paper.event.entity.EntityAddToWorldEvent");
+  private static final boolean ENTITIES_LOAD_EVENT_AVAILABLE =
+      CompatibilityCapabilities.isBukkitClassAvailable("org.bukkit.event.world.EntitiesLoadEvent");
 
   private final Map<UUID, Delay> playerDelays = new ConcurrentHashMap<>();
   // Bukkit keeps the wrapper while the mob is loaded. A record must not keep an unloaded mob alive.
   private final Map<LivingEntity, Delay> mobDelays =
       Collections.synchronizedMap(new WeakHashMap<>());
   private volatile int playerDelay, mobDelay;
+  private final Listener arrivals = arrivalListener();
 
   public ModuleAttackFrequency(OCMMain plugin) {
     super(plugin, "attack-frequency");
@@ -133,14 +147,57 @@ public class ModuleAttackFrequency extends OCMModule {
     if (Config.debugEnabled()) debug("Set hit delay to " + delay, player);
   }
 
-  @EventHandler(priority = EventPriority.MONITOR)
-  public void onEntityAdded(EntityAddToWorldEvent e) {
-    final Entity entity = e.getEntity();
+  @Override
+  public void onListenerStateChanged(boolean enabled) {
+    if (enabled) Bukkit.getPluginManager().registerEvents(arrivals, plugin);
+    else HandlerList.unregisterAll(arrivals);
+  }
+
+  private Listener arrivalListener() {
+    if (ENTITY_ADD_EVENT_AVAILABLE) return new EntityAddedListener();
+    if (ENTITIES_LOAD_EVENT_AVAILABLE) return new EntitiesLoadedListener();
+    return new ChunkLoadedListener();
+  }
+
+  private void onMobArrived(Entity entity) {
     if (!(entity instanceof LivingEntity) || entity instanceof Player) return;
 
     // Cross-world transfers can recreate the native entity and lose its previous delay.
     RegionTasks.onEntity(
         plugin, entity, () -> updateMobDelay((LivingEntity) entity, entity.getWorld()));
+  }
+
+  // Kept apart so Bukkit can register the module's other handlers when the event class is absent.
+  private final class EntityAddedListener implements Listener {
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onEntityAdded(EntityAddToWorldEvent e) {
+      onMobArrived(e.getEntity());
+    }
+  }
+
+  // Bukkit fires this for spawned living entities other than players, before adding them to the
+  // world. Mobs placed by world generation arrive with their chunk instead.
+  private class SpawnListener implements Listener {
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onCreatureSpawn(CreatureSpawnEvent e) {
+      onMobArrived(e.getEntity());
+    }
+  }
+
+  // Stored entities do not keep the native delay, so each load needs it again.
+  private final class EntitiesLoadedListener extends SpawnListener {
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onEntitiesLoad(EntitiesLoadEvent e) {
+      for (Entity entity : e.getEntities()) onMobArrived(entity);
+    }
+  }
+
+  // Servers without EntitiesLoadEvent add a chunk's stored entities to the world before this event.
+  private final class ChunkLoadedListener extends SpawnListener {
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onChunkLoad(ChunkLoadEvent e) {
+      for (Entity entity : e.getChunk().getEntities()) onMobArrived(entity);
+    }
   }
 
   private void updateMobDelay(LivingEntity mob, World world) {

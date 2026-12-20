@@ -23,7 +23,7 @@ Use this skill before changing or reviewing release workflows, publishing metada
 
 ## Platform and release metadata
 
-Prepare release notes against the current Release Please branch. The [changelog](../../../CHANGELOG.md) records 2.8.0 as the first stable release requiring Paper or a compatible fork. Version 2.7.0 was the last to advertise Spigot support. Check the [README](../../../README.md) for Folia coverage and the [historical support handoff](../../../docs/paper-support-handoff.md) for background. SpigotMC and BukkitDev remain distribution venues. Preserve Bukkit-category metadata.
+Prepare release notes against the current Release Please branch. Preserve Bukkit-category metadata.
 
 - GitHub release asset uses stable filename `OldCombatMechanics.jar` without a version suffix.
 - Release Please uses the `java` strategy. After each stable release it opens a separate `autorelease: snapshot` pull request that updates the Gradle version to the next `-SNAPSHOT` version. Merge that pull request before expecting development builds to publish to Hangar; while it remains pending, Release Please prioritises it over the next stable release pull request.
@@ -72,6 +72,6 @@ Use the published release body as the source, or the matching curated changelog 
 
 ## Related checks
 
-- For startup, server rejection or Java 8 validation, use [integration testing](../integration-test-verification/SKILL.md) and its [platform probes](../integration-test-verification/references/platform-probes.md).
+- For startup on Paper and other servers or Java 8 validation, use [integration testing](../integration-test-verification/SKILL.md) and its [platform probes](../integration-test-verification/references/platform-probes.md).
 - For a dependency update, check [dependency review](../dependabot-pr-review/SKILL.md) before assessing the shaded jar.
 - For the download statistics workflow, a failed Pages deployment can reuse the uploaded artefact. When authorised, rerun the failed deployment job while the artefact remains available.

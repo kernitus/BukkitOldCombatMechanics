@@ -65,7 +65,6 @@ public class OCMMain extends JavaPlugin {
   private final List<Runnable> enableListeners = new ArrayList<>();
   private final List<Hook> hooks = new ArrayList<>();
   private OldCombatMechanicsAPI api;
-  private boolean supportedPlatform;
   private PacketSupport packetSupport;
 
   public PacketSupport getPacketSupport() {
@@ -80,8 +79,13 @@ public class OCMMain extends JavaPlugin {
 
   @Override
   public void onLoad() {
-    supportedPlatform = PaperPlatform.isAvailable(getServer().getClass().getClassLoader());
-    if (!supportedPlatform) return;
+    if (!PaperPlatform.isAvailable(getServer().getClass().getClassLoader())) {
+      logger.warning(
+          "Paper was not detected. Modules that need Paper APIs are unavailable. Hit immunity is"
+              + " unreliable on recent Spigot versions: depending on the version, hits and rod"
+              + " knockback that the server would reject during immunity can land, or a stronger"
+              + " hit during immunity can be lost or weakened. Use Paper for reliable combat.");
+    }
 
     packetSupport = new PacketSupport(this);
     packetSupport.load();
@@ -89,13 +93,6 @@ public class OCMMain extends JavaPlugin {
 
   @Override
   public void onEnable() {
-    if (!supportedPlatform) {
-      logger.severe(
-          "OldCombatMechanics requires Paper or a compatible fork. Spigot and CraftBukkit are unsupported.");
-      getServer().getPluginManager().disablePlugin(this);
-      return;
-    }
-
     INSTANCE = this;
 
     // Setting up config.yml
@@ -248,8 +245,6 @@ public class OCMMain extends JavaPlugin {
 
   @Override
   public void onDisable() {
-    if (!supportedPlatform) return;
-
     final PluginDescriptionFile pdfFile = this.getDescription();
 
     disableListeners.forEach(Runnable::run);
