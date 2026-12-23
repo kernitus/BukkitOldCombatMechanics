@@ -146,7 +146,7 @@ configurations.named("apiSmokeTestCompileClasspath") {
 }
 
 val paperApi = "io.papermc.paper:paper-api:26.3.build.277-stable"
-val packetEventsVersion = "2.14.0"
+val packetEventsVersion = "2.15.1"
 
 dependencies {
     implementation("org.bstats:bstats-bukkit:3.2.1")
@@ -379,7 +379,7 @@ val integrationTestMinecraftVersion =
     (findProperty("integrationTestMinecraftVersion") as String?) ?: "1.19.2"
 
 val defaultIntegrationTestVersions =
-    listOf(integrationTestMinecraftVersion, "26.1.2", "1.21.11", "1.12", "1.9.4")
+    listOf(integrationTestMinecraftVersion, "26.4.1", "26.1.2", "1.21.11", "1.12", "1.9.4")
         .distinct()
 
 val integrationTestVersions: List<String> =

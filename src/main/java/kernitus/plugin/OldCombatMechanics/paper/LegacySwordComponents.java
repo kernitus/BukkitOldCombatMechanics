@@ -20,6 +20,7 @@ final class LegacySwordComponents implements PaperSwordBlocking.Components {
   private final Object nmsConsumableType;
   private final Object nmsConsumableComponent;
   private final Object previousConsumableComponent;
+  private final Object silentConsumableComponent;
   private volatile Field craftItemStackHandleField;
   private final MethodHandle nmsGetComponent;
   private final MethodHandle nmsGetComponents;
@@ -47,7 +48,14 @@ final class LegacySwordComponents implements PaperSwordBlocking.Components {
             .invoke(nmsConsumableValue, nmsBlockAnim);
     previousConsumableComponent =
         nmsConsumableValue2.getClass().getMethod("build").invoke(nmsConsumableValue2);
-    // Older Paper lacks the public component API. Suppress the native builder's food defaults too.
+    // Older Paper lacks the public component API. Suppress the native builder's particles too.
+    nmsConsumableValue2
+        .getClass()
+        .getMethod("hasConsumeParticles", boolean.class)
+        .invoke(nmsConsumableValue2, false);
+    nmsConsumableComponent =
+        nmsConsumableValue2.getClass().getMethod("build").invoke(nmsConsumableValue2);
+    // Some marked swords name a silent sound. Rebuild that value solely to recognise them.
     final Class<?> holder = Class.forName("net.minecraft.core.Holder");
     final Object emptySound =
         Class.forName("net.minecraft.sounds.SoundEvents").getField("EMPTY").get(null);
@@ -56,13 +64,8 @@ final class LegacySwordComponents implements PaperSwordBlocking.Components {
         .getClass()
         .getMethod("sound", holder)
         .invoke(nmsConsumableValue2, soundHolder);
-    nmsConsumableValue2
-        .getClass()
-        .getMethod("hasConsumeParticles", boolean.class)
-        .invoke(nmsConsumableValue2, false);
-    final Object consumableComponent =
+    silentConsumableComponent =
         nmsConsumableValue2.getClass().getMethod("build").invoke(nmsConsumableValue2);
-    nmsConsumableComponent = consumableComponent;
 
     final Class<?> nmsDataComponents = Class.forName("net.minecraft.core.component.DataComponents");
     nmsConsumableType = nmsDataComponents.getField("CONSUMABLE").get(null);
@@ -121,6 +124,11 @@ final class LegacySwordComponents implements PaperSwordBlocking.Components {
     return resolveCraftItemStackHandleField(stack).get(stack);
   }
 
+  private boolean isPreviousForm(Object component) {
+    return previousConsumableComponent.equals(component)
+        || silentConsumableComponent.equals(component);
+  }
+
   public boolean applyComponents(ItemStack stack) {
     if (stack == null || !isSword(stack.getType())) return false;
     try {
@@ -131,7 +139,7 @@ final class LegacySwordComponents implements PaperSwordBlocking.Components {
       final boolean outdated =
           meta.getPersistentDataContainer()
                   .has(marker, org.bukkit.persistence.PersistentDataType.BYTE)
-              && previousConsumableComponent.equals(current);
+              && isPreviousForm(current);
       if (!outdated && current != null) return false;
       final Object patch = nmsGetComponentsPatch.invoke(nms);
       for (Object value : (Set<?>) nmsPatchEntrySet.invoke(patch)) {
@@ -154,8 +162,7 @@ final class LegacySwordComponents implements PaperSwordBlocking.Components {
       if (!meta.getPersistentDataContainer()
           .has(marker, org.bukkit.persistence.PersistentDataType.BYTE)) return false;
       final Object current = nmsGetComponent.invoke(nativeStack(stack), nmsConsumableType);
-      final boolean owned =
-          nmsConsumableComponent.equals(current) || previousConsumableComponent.equals(current);
+      final boolean owned = nmsConsumableComponent.equals(current) || isPreviousForm(current);
       meta.getPersistentDataContainer().remove(marker);
       stack.setItemMeta(meta);
       if (!owned) return true;

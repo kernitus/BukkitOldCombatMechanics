@@ -5,6 +5,7 @@ import io.papermc.paper.datacomponent.DataComponentTypes.CONSUMABLE
 import io.papermc.paper.datacomponent.item.Consumable
 import io.papermc.paper.datacomponent.item.consumable.ItemUseAnimation
 import kernitus.plugin.OldCombatMechanics.paper.PaperSwordBlocking
+import net.kyori.adventure.key.Key
 import org.bukkit.Material
 import org.bukkit.entity.Player
 import org.bukkit.inventory.ItemStack
@@ -35,9 +36,17 @@ internal object SwordComponentCapabilityChecks {
         val component = checkNotNull(stack.getData(CONSUMABLE))
         component.consumeSeconds() shouldBe 2_592_000f
         component.animation() shouldBe ItemUseAnimation.BLOCK
-        component.sound().asString() shouldBe "minecraft:intentionally_empty"
         component.hasConsumeParticles() shouldBe false
         component.consumeEffects().isEmpty() shouldBe true
+        // The whole value includes the sound, which must be the builder's default.
+        component shouldBe
+            Consumable
+                .consumable()
+                .consumeSeconds(2_592_000f)
+                .animation(ItemUseAnimation.BLOCK)
+                .hasConsumeParticles(false)
+                .effects(emptyList())
+                .build()
     }
 
     private fun previousLegacySword(): ItemStack =
@@ -52,6 +61,69 @@ internal object SwordComponentCapabilityChecks {
             )
         }
 
+    /** A long-duration form that names a silent sound, as each server version represents it. */
+    private fun silentSword(marked: Boolean = true): ItemStack =
+        faultySword(marked).also {
+            it.setData(
+                CONSUMABLE,
+                silenced(
+                    Consumable
+                        .consumable()
+                        .consumeSeconds(2_592_000f)
+                        .animation(ItemUseAnimation.BLOCK),
+                ).hasConsumeParticles(false)
+                    .effects(emptyList())
+                    .build(),
+            )
+        }
+
+    // Paper's builder takes a Key up to 26.3 and a nullable Sound from 26.4, where null is silence.
+    private fun silenced(builder: Consumable.Builder): Consumable.Builder {
+        val sound = Consumable.Builder::class.java.methods.single { it.name == "sound" }
+        val silence =
+            if (sound.parameterTypes.single() == Key::class.java) Key.key("minecraft:intentionally_empty") else null
+        return sound.invoke(builder, silence) as Consumable.Builder
+    }
+
+    /** The same form with a direct sound holder, which differs from the public API's registry reference. */
+    private fun nativeSilentSword(marked: Boolean = true): ItemStack =
+        silentSword(marked).ensureServerConversions().also {
+            val stack = SwordNativeUseChecks.heldStack(it)
+            val current = nativeConsumable(stack)
+            val silence = Class.forName("net.minecraft.sounds.SoundEvents").getField("EMPTY").get(null)
+            val holder =
+                Class
+                    .forName("net.minecraft.core.Holder")
+                    .getMethod("direct", Any::class.java)
+                    .invoke(null, silence)
+            val animation = current.javaClass.getMethod("animation").invoke(current)
+            val component =
+                current.javaClass.constructors
+                    .single()
+                    .newInstance(2_592_000f, animation, holder, false, emptyList<Any>())
+            setNativeConsumable(stack, component)
+        }
+
+    private fun nativeConsumableType(): Any =
+        Class.forName("net.minecraft.core.component.DataComponents").getField("CONSUMABLE").get(null)
+
+    private fun nativeConsumable(stack: Any): Any {
+        val componentType = Class.forName("net.minecraft.core.component.DataComponentType")
+        return stack.javaClass.getMethod("get", componentType).invoke(stack, nativeConsumableType())
+    }
+
+    private fun setNativeConsumable(
+        stack: Any,
+        component: Any,
+    ) {
+        val componentType = Class.forName("net.minecraft.core.component.DataComponentType")
+        val set =
+            stack.javaClass.methods.first {
+                it.name == "set" && it.parameterCount == 2 && it.parameterTypes[0] == componentType
+            }
+        set.invoke(stack, nativeConsumableType(), component)
+    }
+
     fun repairsFaultyComponents() {
         val adapter = PaperSwordBlocking()
         val sword = faultySword()
@@ -62,20 +134,23 @@ internal object SwordComponentCapabilityChecks {
         val stale = faultySword()
         adapter.clearComponents(stale)
         stale.isDataOverridden(CONSUMABLE) shouldBe false
-        val previousLegacy = previousLegacySword()
-        adapter.applyComponents(previousLegacy) shouldBe true
-        assertSafeBlocking(previousLegacy)
-        adapter.applyComponents(previousLegacy) shouldBe false
-        adapter.clearComponents(previousLegacy)
-        previousLegacy.isDataOverridden(CONSUMABLE) shouldBe false
-        val previousLegacyCleanup = previousLegacySword()
-        adapter.clearComponents(previousLegacyCleanup)
-        previousLegacyCleanup.isDataOverridden(CONSUMABLE) shouldBe false
-        val foreign = faultySword(false)
-        val original = foreign.clone()
-        adapter.applyComponents(foreign)
-        adapter.clearComponents(foreign)
-        foreign shouldBe original
+        listOf(previousLegacySword(), silentSword()).forEach { previous ->
+            adapter.applyComponents(previous) shouldBe true
+            assertSafeBlocking(previous)
+            adapter.applyComponents(previous) shouldBe false
+            adapter.clearComponents(previous)
+            previous.isDataOverridden(CONSUMABLE) shouldBe false
+        }
+        listOf(previousLegacySword(), silentSword()).forEach { previous ->
+            adapter.clearComponents(previous)
+            previous.isDataOverridden(CONSUMABLE) shouldBe false
+        }
+        listOf(faultySword(false), silentSword(false)).forEach { foreign ->
+            val original = foreign.clone()
+            adapter.applyComponents(foreign)
+            adapter.clearComponents(foreign)
+            foreign shouldBe original
+        }
         val changed = faultySword()
         changed.setData(CONSUMABLE, checkNotNull(changed.getData(CONSUMABLE)).toBuilder().consumeSeconds(4f).build())
         val changedComponent = changed.getData(CONSUMABLE)
@@ -140,17 +215,8 @@ internal object SwordComponentCapabilityChecks {
 
         // A foreign native write has no OCM ownership marker and must survive lifecycle cleanup.
         val nativeSword = ItemStack(Material.IRON_SWORD).ensureServerConversions()
-        val native = SwordNativeUseChecks.heldStack(nativeSword)
-        val componentType = Class.forName("net.minecraft.core.component.DataComponentType")
-        val types = Class.forName("net.minecraft.core.component.DataComponents")
-        val consumableType = types.getField("CONSUMABLE").get(null)
         val nativeBread = SwordNativeUseChecks.heldStack(ItemStack(Material.BREAD).ensureServerConversions())
-        val nativeConsumable = nativeBread.javaClass.getMethod("get", componentType).invoke(nativeBread, consumableType)
-        val set =
-            native.javaClass.methods.first {
-                it.name == "set" && it.parameterCount == 2 && it.parameterTypes[0] == componentType
-            }
-        set.invoke(native, consumableType, nativeConsumable)
+        setNativeConsumable(SwordNativeUseChecks.heldStack(nativeSword), nativeConsumable(nativeBread))
         val beforeNativeCleanup = nativeSword.clone()
         adapter.applyComponents(nativeSword)
         adapter.clearComponents(nativeSword)
@@ -191,15 +257,22 @@ internal object SwordComponentCapabilityChecks {
         clear.invoke(adapter, item) shouldBe true
         item shouldBe original
         item.isDataOverridden(CONSUMABLE) shouldBe false
-        val previous = previousLegacySword().ensureServerConversions()
-        apply.invoke(adapter, previous) shouldBe true
-        assertSafeBlocking(previous)
-        apply.invoke(adapter, previous) shouldBe false
-        clear.invoke(adapter, previous) shouldBe true
-        previous.isDataOverridden(CONSUMABLE) shouldBe false
-        val stale = previousLegacySword().ensureServerConversions()
-        clear.invoke(adapter, stale) shouldBe true
-        stale.isDataOverridden(CONSUMABLE) shouldBe false
+        listOf(previousLegacySword().ensureServerConversions(), nativeSilentSword()).forEach { previous ->
+            apply.invoke(adapter, previous) shouldBe true
+            assertSafeBlocking(previous)
+            apply.invoke(adapter, previous) shouldBe false
+            clear.invoke(adapter, previous) shouldBe true
+            previous.isDataOverridden(CONSUMABLE) shouldBe false
+        }
+        listOf(previousLegacySword().ensureServerConversions(), nativeSilentSword()).forEach { stale ->
+            clear.invoke(adapter, stale) shouldBe true
+            stale.isDataOverridden(CONSUMABLE) shouldBe false
+        }
+        val foreign = nativeSilentSword(marked = false)
+        val originalForeign = foreign.clone()
+        apply.invoke(adapter, foreign) shouldBe false
+        clear.invoke(adapter, foreign) shouldBe false
+        foreign shouldBe originalForeign
     }
 
     fun worksWithoutNativeDiscovery(player: Player) {
