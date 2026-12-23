@@ -14,7 +14,6 @@ import io.kotest.matchers.shouldBe
 import kernitus.plugin.OldCombatMechanics.module.ModuleSwordBlocking
 import kernitus.plugin.OldCombatMechanics.utilities.Config
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
-import kotlinx.coroutines.delay
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Location
@@ -151,10 +150,6 @@ class SwordBlockingIntegrationTest :
                 false
             }
 
-        suspend fun delayTicks(ticks: Long) {
-            delay(ticks * 50L)
-        }
-
         suspend fun TestScope.withPaperAnimationEnabled(
             enabled: Boolean,
             block: suspend TestScope.() -> Unit,
@@ -199,6 +194,8 @@ class SwordBlockingIntegrationTest :
 
         beforeTest {
             runSync {
+                // An item use left active by the previous case would otherwise look like new blocking.
+                SwordNativeUseChecks.stop(player)
                 player.inventory.clear()
                 player.noDamageTicks = 0
                 player.maximumNoDamageTicks = 20
@@ -284,7 +281,7 @@ class SwordBlockingIntegrationTest :
                     }
                     // The interaction event is synthetic; activation and subsequent entity ticks are native.
                     rightClickWithMainHand()
-                    delayTicks(8)
+                    awaitServerTicks(plugin, 8)
                     runSync {
                         player.inventory.itemInOffHand.type shouldBe Material.SHIELD
                         (
@@ -295,8 +292,10 @@ class SwordBlockingIntegrationTest :
                         player.isBlocking shouldBe true
                         SwordNativeUseChecks.stop(player)
                     }
-                    delayTicks(2)
+                    // The module first considers restoring the offhand ten ticks after activation.
+                    awaitServerTicks(plugin)
                     runSync {
+                        player.inventory.itemInOffHand.type shouldBe Material.SHIELD
                         player.isBlocking shouldBe false
                         (
                             SwordNativeUseChecks.activeStack(player) ===
@@ -335,7 +334,7 @@ class SwordBlockingIntegrationTest :
             }
 
             rightClickWithMainHand()
-            delayTicks(1)
+            awaitServerTicks(plugin)
 
             runSync {
                 // Legacy path: module injects a shield (actual "blocking" state is client-driven).
@@ -359,7 +358,6 @@ class SwordBlockingIntegrationTest :
                     }
 
                     rightClickWithMainHand()
-                    delayTicks(1)
 
                     runSync {
                         player.inventory.itemInOffHand.type shouldBe Material.SHIELD
@@ -391,7 +389,7 @@ class SwordBlockingIntegrationTest :
                 }
 
                 rightClickEntity(target, EquipmentSlot.HAND)
-                delayTicks(1)
+                awaitServerTicks(plugin)
 
                 runSync {
                     val offhandType = player.inventory.itemInOffHand.type
@@ -414,9 +412,9 @@ class SwordBlockingIntegrationTest :
                 }
 
                 rightClickEntity(target, EquipmentSlot.OFF_HAND)
-                delayTicks(1)
 
                 runSync {
+                    module.isPaperSwordBlocking(player) shouldBe false
                     player.isBlocking shouldBe false
                     player.inventory.itemInOffHand.type shouldBe Material.AIR
                 }
@@ -436,7 +434,7 @@ class SwordBlockingIntegrationTest :
 
                 rightClickEntity(target, EquipmentSlot.HAND)
                 rightClickEntityAt(target, EquipmentSlot.HAND)
-                delayTicks(1)
+                awaitServerTicks(plugin)
 
                 runSync {
                     val offhandType = player.inventory.itemInOffHand.type
@@ -653,16 +651,16 @@ class SwordBlockingIntegrationTest :
                 }
 
                 rightClickWithMainHand()
-                delayTicks(1)
 
                 runSync {
+                    module.isPaperSwordBlocking(player) shouldBe false
                     player.isBlocking shouldBe false
                     player.inventory.itemInOffHand.type shouldBe Material.AIR
                 }
 
                 runSync { player.addAttachment(plugin, "oldcombatmechanics.swordblock", true) }
                 rightClickWithMainHand()
-                delayTicks(1)
+                awaitServerTicks(plugin)
 
                 runSync {
                     // Legacy path injects a shield and sets isBlocking; Paper path keeps offhand intact and uses a

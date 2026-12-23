@@ -21,7 +21,6 @@ import kernitus.plugin.OldCombatMechanics.utilities.PacketBackend
 import kernitus.plugin.OldCombatMechanics.utilities.PacketSupport
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.getPlayerData
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.setPlayerData
-import kotlinx.coroutines.delay
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Location
@@ -71,10 +70,6 @@ class ConsumableComponentIntegrationTest :
                     .callSyncMethod(testPlugin, Callable { action() })
                     .get()
             }
-
-        suspend fun delayTicks(ticks: Long) {
-            delay(ticks * 50L)
-        }
 
         fun rightClickMainHand(player: Player) {
             runSync {
@@ -450,11 +445,14 @@ class ConsumableComponentIntegrationTest :
                             player.damage(4.0, attacker)
                             before - player.health
                         }
-                    // Let the native join immunity expire before comparing actual damage.
-                    delayTicks(65)
+                    // Let the native join immunity, which lasts 60 player ticks, expire before comparing actual damage.
+                    val ageBeforeExpiry = runSync { player.ticksLived }
+                    awaitCondition(testPlugin, "Expiry of the native join immunity") {
+                        player.ticksLived - ageBeforeExpiry >= 65
+                    }
                     // Synthetic interaction and client classification, followed by native use, ticks and damage.
                     rightClickMainHand(player)
-                    delayTicks(3)
+                    awaitServerTicks(testPlugin, 3)
                     val blockingDamage =
                         runSync {
                             player.inventory.itemInOffHand.type shouldBe Material.APPLE
@@ -470,7 +468,7 @@ class ConsumableComponentIntegrationTest :
                             before - player.health
                         }
                     runSync { SwordNativeUseChecks.stop(player) }
-                    delayTicks(2)
+                    awaitServerTicks(testPlugin, 2)
                     val releasedDamage =
                         runSync {
                             swordBlocking.isPaperSwordBlocking(player) shouldBe false
@@ -488,6 +486,7 @@ class ConsumableComponentIntegrationTest :
                     io.kotest.assertions.withClue("blocking=$blockingDamage released=$releasedDamage") {
                         (blockingDamage < releasedDamage) shouldBe true
                     }
+                    (blockingDamage > 0.0) shouldBe true
                     (releasedDamage > 0.0) shouldBe true
                 }
             } finally {
@@ -629,8 +628,8 @@ class ConsumableComponentIntegrationTest :
                                 player.isHandRaised shouldBe true
                                 player.ticksLived
                             }
-                        repeat(60) {
-                            if (runSync { player.ticksLived - startAge < 45 }) delayTicks(1)
+                        awaitCondition(testPlugin, "45 player ticks of sword use") {
+                            player.ticksLived - startAge >= 45
                         }
                         runSync {
                             (player.ticksLived - startAge >= 45) shouldBe true
@@ -641,6 +640,7 @@ class ConsumableComponentIntegrationTest :
                                 SwordNativeUseChecks.activeStack(player) ===
                                     SwordNativeUseChecks.heldStack(player.inventory.itemInMainHand)
                             ) shouldBe true
+                            (player.activeItemUsedTime >= 45) shouldBe true
                         }
                     } finally {
                         runSync { SwordNativeUseChecks.stop(player) }
@@ -727,7 +727,7 @@ class ConsumableComponentIntegrationTest :
                     }
 
                 runSync { Bukkit.getPluginManager().callEvent(event) }
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 val afterSlot = runSync { player.inventory.getItem(0) }
                 val afterCursor = runSync { player.itemOnCursor }
@@ -777,7 +777,7 @@ class ConsumableComponentIntegrationTest :
                     }
 
                 runSync { Bukkit.getPluginManager().callEvent(event) }
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 val afterSlot = runSync { player.inventory.getItem(0) }
                 val afterCursor = runSync { player.itemOnCursor }
@@ -830,7 +830,7 @@ class ConsumableComponentIntegrationTest :
                     player.updateInventory()
                 }
 
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 runSync {
                     player.inventory.heldItemSlot shouldBe 1
@@ -1027,7 +1027,7 @@ class ConsumableComponentIntegrationTest :
                 }
 
                 rightClickMainHand(player)
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 runSync {
                     hasConsumableComponent(player.inventory.itemInMainHand) shouldBe false
@@ -1048,7 +1048,7 @@ class ConsumableComponentIntegrationTest :
             }
 
             rightClickMainHand(player)
-            delayTicks(1)
+            awaitServerTicks(testPlugin)
 
             runSync {
                 hasConsumableComponent(player.inventory.itemInMainHand) shouldBe true
@@ -1060,9 +1060,8 @@ class ConsumableComponentIntegrationTest :
                 }
             }
 
-            delayTicks(1)
             rightClickMainHand(player)
-            delayTicks(1)
+            awaitServerTicks(testPlugin)
 
             runSync {
                 hasConsumableComponent(player.inventory.itemInMainHand) shouldBe true
@@ -1121,7 +1120,7 @@ class ConsumableComponentIntegrationTest :
                     }
 
                 runSync { Bukkit.getPluginManager().callEvent(event) }
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 runSync {
                     swordBlocking.isEnabled(player) shouldBe true
@@ -1177,7 +1176,7 @@ class ConsumableComponentIntegrationTest :
 
             withSwordBlockingDisabled {
                 rightClickMainHand(player)
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 runSync {
                     player.inventory.itemInOffHand.type shouldBe Material.APPLE
@@ -1201,7 +1200,7 @@ class ConsumableComponentIntegrationTest :
 
             withPacketEventsClientVersion(player, "V_1_20_3") {
                 rightClickMainHand(player)
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 runSync {
                     player.inventory.itemInOffHand.type shouldBe Material.SHIELD
@@ -1225,7 +1224,7 @@ class ConsumableComponentIntegrationTest :
 
             withPacketEventsClientVersion(player, "UNKNOWN") {
                 rightClickMainHand(player)
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 runSync {
                     player.inventory.itemInOffHand.type shouldBe Material.SHIELD
@@ -1260,7 +1259,7 @@ class ConsumableComponentIntegrationTest :
             try {
                 runSync { backendField.set(support, failingBackend) }
                 rightClickMainHand(player)
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 runSync {
                     player.inventory.itemInOffHand.type shouldBe Material.SHIELD
@@ -1309,7 +1308,7 @@ class ConsumableComponentIntegrationTest :
                     }
 
                 runSync { Bukkit.getPluginManager().callEvent(event) }
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 runSync {
                     event.isCancelled shouldBe false
@@ -1354,7 +1353,7 @@ class ConsumableComponentIntegrationTest :
                     }
 
                 runSync { Bukkit.getPluginManager().callEvent(drag) }
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 val afterTop = runSync { gui.getItem(0) }
                 runSync {
@@ -1408,7 +1407,7 @@ class ConsumableComponentIntegrationTest :
                     player.updateInventory()
                 }
 
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 runSync {
                     player.inventory.heldItemSlot shouldBe 1
@@ -1464,7 +1463,7 @@ class ConsumableComponentIntegrationTest :
                     player.updateInventory()
                 }
 
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 val slotAfter = runSync { view.getItem(9) }
                 runSync {
@@ -1517,7 +1516,7 @@ class ConsumableComponentIntegrationTest :
                     player.openInventory(secondGui)
                 }
 
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 runSync {
                     player.openInventory.topInventory shouldBe secondGui
@@ -1545,7 +1544,7 @@ class ConsumableComponentIntegrationTest :
 
             withPacketEventsClientVersion(player, "V_1_20_3") {
                 rightClickMainHand(player)
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 runSync {
                     player.inventory.itemInOffHand.type shouldBe Material.SHIELD
@@ -1555,7 +1554,7 @@ class ConsumableComponentIntegrationTest :
                     player.inventory.heldItemSlot = 1
                     Bukkit.getPluginManager().callEvent(PlayerItemHeldEvent(player, 0, 1))
                 }
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 runSync {
                     player.inventory.itemInOffHand.type shouldBe Material.APPLE
@@ -1578,7 +1577,7 @@ class ConsumableComponentIntegrationTest :
 
             withPacketEventsClientVersion(player, "V_1_20_3") {
                 rightClickMainHand(player)
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 runSync {
                     player.inventory.itemInOffHand.type shouldBe Material.SHIELD
@@ -1606,7 +1605,6 @@ class ConsumableComponentIntegrationTest :
                         }
 
                     runSync { Bukkit.getPluginManager().callEvent(click) }
-                    delayTicks(1)
 
                     runSync {
                         click.isCancelled shouldBe false
@@ -1632,7 +1630,7 @@ class ConsumableComponentIntegrationTest :
 
             withPacketEventsClientVersion(player, "V_1_20_3") {
                 rightClickMainHand(player)
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 runSync {
                     player.inventory.itemInOffHand.type shouldBe Material.SHIELD
@@ -1676,7 +1674,7 @@ class ConsumableComponentIntegrationTest :
 
             withPacketEventsClientVersion(player, "V_1_20_3") {
                 rightClickMainHand(player)
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 runSync {
                     player.inventory.itemInOffHand.type shouldBe Material.SHIELD
@@ -1720,7 +1718,7 @@ class ConsumableComponentIntegrationTest :
 
             withPacketEventsClientVersion(player, "V_1_20_3") {
                 rightClickMainHand(player)
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 @Suppress("UNCHECKED_CAST")
                 val storedItems = runSync { storedItemsField.get(swordBlocking) as MutableMap<UUID, ItemStack> }
@@ -1774,7 +1772,7 @@ class ConsumableComponentIntegrationTest :
 
             withPacketEventsClientVersion(player, "V_1_20_3") {
                 rightClickMainHand(player)
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 @Suppress("UNCHECKED_CAST")
                 val storedItems = runSync { storedItemsField.get(swordBlocking) as MutableMap<UUID, ItemStack> }
@@ -1934,7 +1932,7 @@ class ConsumableComponentIntegrationTest :
                     }
 
                 runSync { Bukkit.getPluginManager().callEvent(event) }
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 val after = runSync { player.inventory.getItem(2) }
                 hasConsumableRemoval(after) shouldBe false
@@ -1984,7 +1982,7 @@ class ConsumableComponentIntegrationTest :
                 player.updateInventory()
             }
 
-            delayTicks(1)
+            awaitServerTicks(testPlugin)
 
             runSync {
                 player.inventory.heldItemSlot shouldBe 1
@@ -2044,7 +2042,7 @@ class ConsumableComponentIntegrationTest :
                 player.updateInventory()
             }
 
-            delayTicks(1)
+            awaitServerTicks(testPlugin)
 
             runSync {
                 player.openInventory.topInventory shouldBe secondGui
@@ -2083,7 +2081,7 @@ class ConsumableComponentIntegrationTest :
                 player.inventory.setItemInMainHand(off)
                 player.inventory.setItemInOffHand(main)
             }
-            delayTicks(1)
+            awaitServerTicks(testPlugin)
 
             val mainAfter = runSync { player.inventory.itemInMainHand }
             val offAfter = runSync { player.inventory.itemInOffHand }
@@ -2381,7 +2379,7 @@ class ConsumableComponentIntegrationTest :
 
             withPacketEventsClientVersion(player, "V_1_20_3") {
                 rightClickMainHand(player)
-                delayTicks(1)
+                awaitServerTicks(testPlugin)
 
                 @Suppress("UNCHECKED_CAST")
                 val storedItems = runSync { storedItemsField.get(swordBlocking) as MutableMap<UUID, ItemStack> }

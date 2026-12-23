@@ -13,7 +13,6 @@ import io.kotest.matchers.doubles.plusOrMinus
 import io.kotest.matchers.shouldBe
 import kernitus.plugin.OldCombatMechanics.utilities.Config
 import kernitus.plugin.OldCombatMechanics.utilities.damage.WeaponDamages
-import kotlinx.coroutines.delay
 import net.kyori.adventure.text.Component
 import org.bukkit.Bukkit
 import org.bukkit.ChatColor
@@ -61,10 +60,6 @@ class ToolDamageTooltipIntegrationTest :
             } else {
                 Bukkit.getScheduler().callSyncMethod(testPlugin, Callable { action() }).get()
             }
-
-        suspend fun delayTicks(ticks: Long) {
-            delay(ticks * 50L)
-        }
 
         val lorePrefix = "OCM Damage:"
 
@@ -400,7 +395,7 @@ class ToolDamageTooltipIntegrationTest :
                         Bukkit.getPluginManager().callEvent(PlayerItemHeldEvent(p.player, 0, 1))
                         p.player.inventory.heldItemSlot = 1
                     }
-                    delayTicks(2)
+                    awaitServerTicks(testPlugin, 2)
                     runSyncAndGet { findOcmLines(p.player.inventory.itemInMainHand).size } shouldBe 1
                 } finally {
                     cleanup(p)
@@ -540,24 +535,18 @@ class ToolDamageTooltipIntegrationTest :
                             dataOverridden(released) shouldBe false
                         }
                     }
-                    delayTicks(2)
+                    awaitServerTicks(testPlugin, 2)
                     runSync {
                         checkNotNull(dropped).pickupDelay = 0
                         check(checkNotNull(dropped).teleport(p.player.location)) {
                             "Drop teleport failed: valid=${dropped.isValid} dead=${dropped.isDead} stack=${dropped.itemStack} playerHeld=${p.player.inventory.itemInMainHand}"
                         }
                     }
-                    repeat(20) {
-                        if (runSyncAndGet {
-                                p.player.inventory.itemInMainHand.type != Material.DIAMOND_SWORD
-                            }
-                        ) {
-                            delayTicks(
-                                1,
-                            )
-                        }
+                    awaitCondition(testPlugin, "Native pickup of the dropped sword") {
+                        recipients.isNotEmpty() &&
+                            p.player.inventory.itemInMainHand.type == Material.DIAMOND_SWORD
                     }
-                    delayTicks(2)
+                    awaitServerTicks(testPlugin, 2)
                     runSync {
                         val pickedUp = p.player.inventory.itemInMainHand
                         pickedUp.type shouldBe Material.DIAMOND_SWORD
@@ -646,6 +635,9 @@ class ToolDamageTooltipIntegrationTest :
                         val listenerField = module.javaClass.getDeclaredField("tooltipListener")
                         listenerField.isAccessible = true
                         val listener = listenerField.get(module)
+                        val pendingField = listener.javaClass.getDeclaredField("pending")
+                        pendingField.isAccessible = true
+                        (pendingField.get(listener) as Map<*, *>).containsKey(p.player.uniqueId) shouldBe true
                         val callbacksField = OCMMain::class.java.getDeclaredField("disableListeners")
                         callbacksField.isAccessible = true
                         val callbacks = callbacksField.get(ocm) as List<*>
@@ -658,7 +650,7 @@ class ToolDamageTooltipIntegrationTest :
                                 }
                             }.run()
                     }
-                    delayTicks(2)
+                    awaitServerTicks(testPlugin, 2)
                     runSync {
                         val released = p.player.inventory.itemInMainHand
                         findOcmLines(released).size shouldBe 0
@@ -816,7 +808,8 @@ class ToolDamageTooltipIntegrationTest :
                         .setPlayerData(p.player.uniqueId, data)
                     switchHotbar(p.player, from = 0, to = 1) // should clean the old hand
                 }
-                delayTicks(1)
+                // The hotbar change also queues a refresh, which must leave the old hand clean.
+                awaitServerTicks(testPlugin, 2)
 
                 runSyncAndGet {
                     val slot0 = p.player.inventory.getItem(0) ?: ItemStack(Material.AIR)

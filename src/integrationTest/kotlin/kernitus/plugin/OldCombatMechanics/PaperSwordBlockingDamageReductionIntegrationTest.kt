@@ -19,7 +19,6 @@ import kernitus.plugin.OldCombatMechanics.module.ModuleSwordBlocking
 import kernitus.plugin.OldCombatMechanics.utilities.Config
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.getPlayerData
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.setPlayerData
-import kotlinx.coroutines.delay
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Location
@@ -52,10 +51,6 @@ class PaperSwordBlockingDamageReductionIntegrationTest :
                     .callSyncMethod(testPlugin, Callable { action() })
                     .get()
             }
-
-        suspend fun delayTicks(ticks: Long) {
-            delay(ticks * 50L)
-        }
 
         fun paperDataComponentApiPresent(): Boolean =
             try {
@@ -195,7 +190,7 @@ class PaperSwordBlockingDamageReductionIntegrationTest :
             }
 
             runSync { rightClickMainHand(defender) }
-            delayTicks(2)
+            awaitServerTicks(testPlugin, 2)
 
             val offhandAfter = runSync { defender.inventory.itemInOffHand.type }
             if (offhandAfter == Material.SHIELD) {

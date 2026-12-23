@@ -18,16 +18,19 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.block.BlockState
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.HandlerList
 import org.bukkit.event.Listener
 import org.bukkit.event.entity.EntityRegainHealthEvent
+import org.bukkit.event.entity.EntityTargetEvent
 import org.bukkit.plugin.java.JavaPlugin
+import java.util.Queue
 import kotlin.coroutines.resume
 
-/** Real native player ticking, with restored solid ground on every supported server. */
+/** Real native player ticking on solid ground with clear headroom. Closing it restores the terrain. */
 internal class RegenerationFixture : Listener {
     val plugin = JavaPlugin.getPlugin(OCMTestMain::class.java)
     val ocm = JavaPlugin.getPlugin(OCMMain::class.java)
@@ -35,7 +38,7 @@ internal class RegenerationFixture : Listener {
     lateinit var fake: FakePlayer
     lateinit var player: Player
     private lateinit var config: String
-    private val ground = mutableMapOf<org.bukkit.block.Block, Material>()
+    private val terrain = mutableListOf<BlockState>()
     val heals = mutableListOf<Pair<Int, Double>>()
     private val server =
         Reflector.invokeMethod<Any>(
@@ -46,6 +49,9 @@ internal class RegenerationFixture : Listener {
         server.javaClass.fields
             .first { it.name == "currentTick" }
             .also { it.isAccessible = true }
+
+    @Suppress("UNCHECKED_CAST")
+    private val afterScheduler = server.javaClass.getField("processQueue").get(server) as Queue<Runnable>
     private var firstTick = 0
     val clock: Int get() = nativeClock.getInt(null) - firstTick
     var edit: (EntityRegainHealthEvent) -> Unit = {}
@@ -55,6 +61,22 @@ internal class RegenerationFixture : Listener {
     suspend fun ticks(count: Long) {
         suspendCancellableCoroutine<Unit> { continuation ->
             Bukkit.getScheduler().runTaskLater(plugin, Runnable { continuation.resume(Unit) }, count)
+        }
+    }
+
+    /**
+     * Finishes the current scheduler phase and `count - 1` more, then resumes before any task of the next phase.
+     *
+     * Between two of these waits every one-tick timer runs exactly `count` times. [ticks] cannot promise that on
+     * Paper 1.9.4, which leaves the order of tasks due in the same tick undefined. The first wait after [start] begins
+     * inside a phase, so it only reaches a boundary to count from.
+     */
+    suspend fun schedulerPhases(count: Long = 1) {
+        suspendCancellableCoroutine<Unit> { continuation ->
+            // The server drains this queue straight after its scheduler. The test dispatcher then schedules the
+            // continuation for the tick that has just run, which places it ahead of everything due in the next one.
+            val finishPhase = Runnable { afterScheduler.add(Runnable { continuation.resume(Unit) }) }
+            Bukkit.getScheduler().runTaskLater(plugin, finishPhase, count - 1)
         }
     }
 
@@ -94,9 +116,12 @@ internal class RegenerationFixture : Listener {
         val world = Bukkit.getWorld("world")!!
         for (x in 210..214) {
             for (z in 210..214) {
-                val block = world.getBlockAt(x, 99, z)
-                ground[block] = block.type
-                block.type = Material.STONE
+                for (y in 99..102) {
+                    val block = world.getBlockAt(x, y, z)
+                    terrain.add(block.state)
+                    // Physics would let neighbouring terrain that is not recorded here fall or break.
+                    block.setType(if (y == 99) Material.STONE else Material.AIR, false)
+                }
             }
         }
         fake = FakePlayer(plugin)
@@ -138,6 +163,12 @@ internal class RegenerationFixture : Listener {
         ocm.config.set("old-player-regen.exhaustion", exhaustion)
         ocm.saveConfig()
         Config.reload()
+    }
+
+    /** Keeps monsters that spawn naturally in the test world from changing the player's health. */
+    @EventHandler
+    fun onTarget(event: EntityTargetEvent) {
+        if (::player.isInitialized && event.target == player) event.isCancelled = true
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -221,7 +252,7 @@ internal class RegenerationFixture : Listener {
         releaseNativeConnection?.invoke()
         releaseNativeConnection = null
         if (::fake.isInitialized) fake.removePlayer()
-        ground.forEach { (block, material) -> block.type = material }
+        terrain.forEach { it.update(true, false) }
         if (::oldRule.isInitialized) rule(oldRule)
         if (::config.isInitialized) {
             ocm.config.loadFromString(config)
@@ -242,10 +273,11 @@ class NativeRegenerationIntegrationTest :
 
         test("first default heal waits for eighty eligible native ticks") {
             f.start()
+            f.schedulerPhases()
             f.player.health = 10.0
-            f.ticks(79)
+            f.schedulerPhases(79)
             f.heals.size shouldBe 0
-            f.ticks(2)
+            f.schedulerPhases(2)
             f.heals.size shouldBe 1
             f.player.health shouldBe (11.0 plusOrMinus 0.0001)
             // Scheduler observation and native food processing straddle the same tick.
@@ -255,10 +287,11 @@ class NativeRegenerationIntegrationTest :
         for (interval in listOf(1, 5, 80)) {
             test("native healing repeats at interval $interval") {
                 f.start(interval * 50L)
+                f.schedulerPhases()
                 f.player.health = 2.0
-                f.ticks(interval * 3L + 1)
-                f.heals.size shouldBe 3 + if (interval == 1) 1 else 0
+                f.schedulerPhases(interval * 3L + 1)
                 io.kotest.assertions.withClue("native heal ticks=${f.heals}") {
+                    f.heals.size shouldBe 3 + if (interval == 1) 1 else 0
                     f.heals.zipWithNext().forEach { (a, b) -> b.first - a.first shouldBe interval }
                 }
             }
@@ -267,34 +300,36 @@ class NativeRegenerationIntegrationTest :
         for (reset in listOf("full health", "food seventeen", "gamerule false")) {
             test("$reset resets regeneration eligibility") {
                 f.start(1000)
+                f.schedulerPhases()
                 f.player.health = 10.0
-                f.ticks(10)
+                f.schedulerPhases(10)
                 when (reset) {
                     "full health" -> f.player.health = 20.0
                     "food seventeen" -> f.player.foodLevel = 17
                     else -> f.rule("false")
                 }
-                f.ticks(3)
+                f.schedulerPhases(3)
                 f.heals.size shouldBe 0
                 f.player.health = 10.0
                 f.player.foodLevel = 20
                 f.rule("true")
-                f.ticks(19)
+                f.schedulerPhases(19)
                 f.heals.size shouldBe 0
-                f.ticks(2)
+                f.schedulerPhases(2)
                 f.heals.size shouldBe 1
             }
         }
 
         test("fast and slow food paths retain elapsed regeneration time") {
             f.start(1000)
+            f.schedulerPhases()
             f.player.health = 10.0
-            f.ticks(10)
+            f.schedulerPhases(10)
             f.player.foodLevel = 18
             f.player.saturation = 0f
-            f.ticks(9)
+            f.schedulerPhases(9)
             f.heals.size shouldBe 0
-            f.ticks(2)
+            f.schedulerPhases(2)
             f.heals.size shouldBe 1
         }
 
@@ -524,12 +559,13 @@ class NativeRegenerationIntegrationTest :
 
         test("reload updates owned rates while preserving elapsed eligibility") {
             f.start(1000)
+            f.schedulerPhases()
             f.player.health = 10.0
-            f.ticks(10)
+            f.schedulerPhases(10)
             f.configure(750)
-            f.ticks(4)
+            f.schedulerPhases(4)
             f.heals.size shouldBe 0
-            f.ticks(2)
+            f.schedulerPhases(2)
             f.heals.size shouldBe 1
         }
 

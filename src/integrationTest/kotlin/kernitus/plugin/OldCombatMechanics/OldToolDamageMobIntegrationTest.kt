@@ -18,7 +18,6 @@ import kernitus.plugin.OldCombatMechanics.utilities.damage.OCMEntityDamageByEnti
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.getPlayerData
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.setPlayerData
-import kotlinx.coroutines.delay
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
@@ -63,10 +62,6 @@ class OldToolDamageMobIntegrationTest :
                         },
                     ).get()
             }
-        }
-
-        suspend fun delayTicks(ticks: Long) {
-            delay(ticks * 50L)
         }
 
         suspend fun TestScope.withConfig(block: suspend TestScope.() -> Unit) {

@@ -14,7 +14,6 @@ import io.kotest.matchers.shouldBe
 import io.netty.channel.embedded.EmbeddedChannel
 import kernitus.plugin.OldCombatMechanics.utilities.damage.AttackCooldownTracker
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
-import kotlinx.coroutines.delay
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.plugin.java.JavaPlugin
@@ -56,7 +55,7 @@ class AttackCooldownTrackerIntegrationTest :
 
             try {
                 // Let at least one tick elapse so any scheduled tracker has a chance to populate.
-                delay(2 * 50L)
+                awaitServerTicks(testPlugin, 2)
 
                 val last = runSync { AttackCooldownTracker.getLastCooldown(uuid) }
                 if (isModern) {
@@ -87,7 +86,7 @@ class AttackCooldownTrackerIntegrationTest :
                         Reflector.getField(it.javaClass, "channel").get(it) shouldBe null
                     }
                 }
-                delay(2 * 50L)
+                awaitServerTicks(testPlugin, 2)
 
                 // Legacy servers: tracker should remove on quit.
                 // Modern servers: tracker should remain inactive and return null.

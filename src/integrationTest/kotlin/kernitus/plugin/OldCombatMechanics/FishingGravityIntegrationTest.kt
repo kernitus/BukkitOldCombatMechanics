@@ -13,7 +13,6 @@ import kernitus.plugin.OldCombatMechanics.api.PlayerModuleOverride
 import kernitus.plugin.OldCombatMechanics.module.ModuleFishingRodVelocity
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerModuleOverrides
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import org.bukkit.Bukkit
 import org.bukkit.Location
@@ -51,7 +50,6 @@ class FishingGravityIntegrationTest :
                     module.reload()
                     fake.spawn(Location(Bukkit.getWorld("world"), 8.0, 180.0, 8.0))
                     val player = fake.requireBukkitPlayer()
-                    delay(100)
                     val samples =
                         recordNativeFlight(testPlugin) {
                             useProjectileItem(player, Material.FISHING_ROD)
@@ -179,20 +177,26 @@ class FishingGravityIntegrationTest :
             val previous = ocm.config.get("fishing-rod-velocity.gravity")
             val fake = FakePlayer(testPlugin)
             val listener = object : Listener {}
+            var castCancelled = false
             try {
                 ocm.config.set("fishing-rod-velocity.gravity", 0.1)
                 module.reload()
                 fake.spawn(Location(Bukkit.getWorld("world"), 8.0, 180.0, 8.0))
                 val player = fake.requireBukkitPlayer()
-                delay(100)
                 Bukkit.getPluginManager().registerEvent(
                     PlayerFishEvent::class.java,
                     listener,
                     EventPriority.LOWEST,
-                    { _, event -> if ((event as PlayerFishEvent).player == player) event.isCancelled = true },
+                    { _, event ->
+                        if ((event as PlayerFishEvent).player == player) {
+                            event.isCancelled = true
+                            castCancelled = true
+                        }
+                    },
                     testPlugin,
                 )
                 useProjectileItem(player, Material.FISHING_ROD)
+                castCancelled shouldBe true
                 nativeTestProjectiles(player)
                     .filterIsInstance<FishHook>()
                     .isEmpty() shouldBe true
@@ -248,7 +252,6 @@ class FishingGravityIntegrationTest :
                         module.reload()
                         fake.spawn(Location(Bukkit.getWorld("world"), 8.0, 180.0, 8.0))
                         val player = fake.requireBukkitPlayer()
-                        delay(100)
                         useProjectileItem(player, Material.FISHING_ROD)
                         hook =
                             nativeTestProjectiles(player)
@@ -283,7 +286,10 @@ class FishingGravityIntegrationTest :
                                 hook.setGravity(false)
                             }
                         }
-                        delay(150)
+                        // The gravity task stops on its next run. Paper 1.9 does not order tasks due in the same tick.
+                        awaitServerTicks(testPlugin, 2)
+                        // A hook that dies also ends tracking, so prove that the action ended it.
+                        if (action == "disable" || action == "no-gravity") hook.isValid shouldBe true
                         (
                             module.javaClass
                                 .getDeclaredField(

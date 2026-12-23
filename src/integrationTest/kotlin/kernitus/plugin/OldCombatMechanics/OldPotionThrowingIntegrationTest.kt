@@ -15,7 +15,6 @@ import kernitus.plugin.OldCombatMechanics.module.ModuleOldPotionThrowing
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerModuleOverrides
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import org.bukkit.Bukkit
 import org.bukkit.Location
@@ -136,7 +135,6 @@ class OldPotionThrowingIntegrationTest :
             fake = FakePlayer(testPlugin)
             fake.spawn(Location(Bukkit.getWorld("world"), 8.0, 180.0, 8.0, 0f, 0f))
             player = fake.requireBukkitPlayer()
-            delay(100)
             setMode(player, "old")
             module.isEnabled(player) shouldBe true
             ProjectileLaunchEvent.getHandlerList().registeredListeners.any { it.listener === module } shouldBe true
@@ -174,7 +172,6 @@ class OldPotionThrowingIntegrationTest :
                 }
             try {
                 player.teleport(Location(world, 0.0, 180.0, 8.0, 0f, 0f))
-                delay(150) // Allow neighbouring chunks to enter the native ticking set after teleport.
                 val eye = player.eyeLocation
                 useProjectileItem(player, Material.SPLASH_POTION)
                 val potion = nativeTestProjectiles(player).filterIsInstance<ThrownPotion>().single()
@@ -191,8 +188,9 @@ class OldPotionThrowingIntegrationTest :
                     )
                 assertVector(potion.location.toVector(), expected)
                 val origin = potion.location.toVector()
-                repeat(20) {
-                    if (potion.ticksLived < 2 && potion.isValid) delay(50)
+                // The neighbouring chunks can enter the native ticking set after the throw.
+                awaitCondition(testPlugin, "The potion's second native tick") {
+                    potion.ticksLived >= 2 || !potion.isValid
                 }
                 potion.isValid shouldBe true
                 (potion.ticksLived >= 2) shouldBe true
@@ -272,6 +270,8 @@ class OldPotionThrowingIntegrationTest :
         }
         test("real throws inherit airborne player velocity only when configured") {
             configure("launch-speed" to 0.0, "inherit-player-velocity" to true)
+            val ageAtSpawn = player.ticksLived
+            awaitCondition(testPlugin, "Native movement of the airborne player") { player.ticksLived > ageAtSpawn }
             player.isOnGround shouldBe false
             val inherited = Vector(0.15, 0.12, -0.1)
             player.velocity = inherited
@@ -298,7 +298,7 @@ class OldPotionThrowingIntegrationTest :
             try {
                 block.type = Material.STONE
                 player.teleport(Location(player.world, 0.5, 180.0, 0.5))
-                delay(250)
+                awaitCondition(testPlugin, "The player landing on the stone block") { player.isOnGround }
                 player.isOnGround shouldBe true
                 configure("launch-speed" to 0.0, "inherit-player-velocity" to true)
                 player.velocity = Vector(0.1, 0.4, -0.1)

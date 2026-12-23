@@ -12,7 +12,6 @@ import io.kotest.matchers.doubles.shouldBeExactly
 import io.kotest.matchers.shouldBe
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.getPlayerData
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.setPlayerData
-import kotlinx.coroutines.delay
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Location
@@ -147,30 +146,18 @@ class InGameTesterIntegrationTest :
                 val victimStartHealth = runSync { victim.health }
                 var minimumVictimHealth = victimStartHealth
                 try {
-                    repeat(12) {
+                    for (attempt in 1..12) {
                         val damaged =
                             runSync {
                                 attackCompat(attacker, victim)
                                 minimumVictimHealth = minOf(minimumVictimHealth, victim.health)
                                 minimumVictimHealth < victimStartHealth && sawPositiveUncancelledDamage
                             }
-                        if (damaged) {
-                            return@repeat
-                        }
-                        delay(2 * 50L)
+                        if (damaged) break
+                        awaitServerTicks(plugin, 2)
                     }
                 } finally {
                     runSync { EntityDamageByEntityEvent.getHandlerList().unregister(listener) }
-                }
-
-                repeat(4) {
-                    runSync {
-                        minimumVictimHealth = minOf(minimumVictimHealth, victim.health)
-                    }
-                    if (minimumVictimHealth < victimStartHealth) {
-                        return@repeat
-                    }
-                    delay(50L)
                 }
 
                 @Suppress("DEPRECATION") // Deprecated API kept for older server compatibility in tests.

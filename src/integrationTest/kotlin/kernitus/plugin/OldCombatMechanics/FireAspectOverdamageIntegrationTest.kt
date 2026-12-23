@@ -20,12 +20,12 @@ import kernitus.plugin.OldCombatMechanics.module.ModuleOldArmourStrength
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.getPlayerData
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.setPlayerData
-import kotlinx.coroutines.delay
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.attribute.AttributeModifier
+import org.bukkit.block.BlockState
 import org.bukkit.entity.Entity
 import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Player
@@ -75,11 +75,14 @@ class FireAspectOverdamageIntegrationTest :
             }
         }
 
-        suspend fun delayTicks(ticks: Long) {
-            delay(ticks * 50L)
-        }
-
         val isLegacyServer = !Reflector.versionIsNewerOrEqualTo(1, 13, 0)
+
+        // Players reject all damage without an event for about 60 ticks after joining.
+        val joinImmunityTicks = 80
+
+        // Two ticks let the next-tick lastDamage reset run on every server, and make 30 swings outlast the
+        // 50-tick immunity window.
+        val swingGapTicks = 2
 
         fun needsAttackWarmup(attacker: Player): Boolean = isLegacyServer
 
@@ -95,17 +98,6 @@ class FireAspectOverdamageIntegrationTest :
             val cancelled: Boolean,
             val finalDamage: Double,
         )
-
-        suspend fun waitForFireTick(
-            samples: List<FireTickSample>,
-            timeoutTicks: Long = 120,
-        ) {
-            repeat(timeoutTicks.toInt()) {
-                if (samples.isNotEmpty()) return
-                delayTicks(1)
-            }
-            error("Expected a fire tick event within $timeoutTicks ticks, but none fired.")
-        }
 
         fun prepareWeapon(item: ItemStack) {
             val meta = item.itemMeta ?: return
@@ -279,35 +271,39 @@ class FireAspectOverdamageIntegrationTest :
             entity.velocity = Vector(0, 0, 0)
         }
 
-        data class BlockTypeSnapshot(
-            val location: Location,
-            val type: Material,
-        )
-
+        /** Places a water column in a stone shaft, so that no water spreads beyond the returned blocks. */
         fun placeWaterColumn(
             world: org.bukkit.World,
             base: Location,
             height: Int = 2,
-        ): List<BlockTypeSnapshot> {
-            val x = base.blockX
-            val y = base.blockY
-            val z = base.blockZ
-            val snapshots = mutableListOf<BlockTypeSnapshot>()
-            repeat(height) { dy ->
-                val block = world.getBlockAt(x, y + dy, z)
-                snapshots.add(BlockTypeSnapshot(block.location, block.type))
-                block.type = Material.WATER
+        ): List<BlockState> {
+            val replaced = mutableListOf<BlockState>()
+
+            fun replace(
+                dx: Int,
+                dy: Int,
+                dz: Int,
+                type: Material,
+            ) {
+                val block = world.getBlockAt(base.blockX + dx, base.blockY + dy, base.blockZ + dz)
+                replaced.add(block.state)
+                block.type = type
             }
-            return snapshots
+
+            replace(0, -1, 0, Material.STONE)
+            repeat(height) { dy ->
+                replace(1, dy, 0, Material.STONE)
+                replace(-1, dy, 0, Material.STONE)
+                replace(0, dy, 1, Material.STONE)
+                replace(0, dy, -1, Material.STONE)
+            }
+            repeat(height) { dy -> replace(0, dy, 0, Material.WATER) }
+            return replaced
         }
 
-        fun restoreBlocks(snapshots: List<BlockTypeSnapshot>) {
-            snapshots.forEach { snap ->
-                val world = snap.location.world ?: return@forEach
-                world
-                    .getBlockAt(snap.location.blockX, snap.location.blockY, snap.location.blockZ)
-                    .type = snap.type
-            }
+        /** Removes the water before the shaft that contains it. */
+        fun restoreBlocks(replaced: List<BlockState>) {
+            replaced.asReversed().forEach { it.update(true, false) }
         }
 
         suspend fun countSuccessfulAttacks(
@@ -315,7 +311,6 @@ class FireAspectOverdamageIntegrationTest :
             victim: LivingEntity,
             weapon: ItemStack,
             attempts: Int,
-            tickDelay: Long,
         ): Int {
             var count = 0
             val listener =
@@ -338,7 +333,7 @@ class FireAspectOverdamageIntegrationTest :
                     runSync {
                         attackCompat(attacker, victim)
                     }
-                    delayTicks(tickDelay)
+                    awaitServerTicks(plugin, swingGapTicks)
                 }
             } finally {
                 HandlerList.unregisterAll(listener)
@@ -370,16 +365,9 @@ class FireAspectOverdamageIntegrationTest :
             Bukkit.getPluginManager().registerEvents(listener, plugin)
             try {
                 trigger()
-                repeat(200) {
-                    if (samples.size >= expectedCount) return@repeat
-                    delayTicks(1)
-                }
+                awaitCondition(plugin, "$expectedCount fire tick events") { samples.size >= expectedCount }
             } finally {
                 HandlerList.unregisterAll(listener)
-            }
-
-            if (samples.size < expectedCount) {
-                error("Expected $expectedCount fire tick events, got ${samples.size}")
             }
 
             val nonCancelled = samples.filterNot { it.cancelled }
@@ -493,16 +481,16 @@ class FireAspectOverdamageIntegrationTest :
                 }
 
                 // Vanilla 1.12 scales attack damage by cooldown *before* the Bukkit damage event is fired.
-                // Fake players can start with an incomplete cooldown, so wait a few ticks
-                // to make the first hit stable.
+                // Fake players can start with an incomplete cooldown, so wait for
+                // a full recharge to make the first hit stable.
                 if (needsAttackWarmup(attacker)) {
-                    delayTicks(6)
+                    awaitAttackRecharge(plugin, attacker)
                 }
                 runSync {
                     attackCompat(attacker, checkNotNull(victim))
                 }
 
-                delayTicks(2)
+                awaitServerTicks(plugin, 2)
                 runSync {
                     val fireEvent =
                         EntityDamageEvent(
@@ -513,7 +501,7 @@ class FireAspectOverdamageIntegrationTest :
                     Bukkit.getPluginManager().callEvent(fireEvent)
                 }
 
-                waitForFireTick(fireTickSamples, timeoutTicks = 5)
+                fireTickSamples.size.shouldBeGreaterThan(0)
                 runSync {
                     requireInvulnerabilityWindow(checkNotNull(victim))
                 }
@@ -521,8 +509,6 @@ class FireAspectOverdamageIntegrationTest :
                 runSync {
                     attackCompat(attacker, checkNotNull(victim))
                 }
-
-                delayTicks(2)
 
                 val state =
                     snapshotOverdamageState(attacker, checkNotNull(victim), attackSamples, fireTickSamples)
@@ -599,13 +585,13 @@ class FireAspectOverdamageIntegrationTest :
                 }
 
                 if (needsAttackWarmup(attacker)) {
-                    delayTicks(6)
+                    awaitAttackRecharge(plugin, attacker)
                 }
                 runSync {
                     attackCompat(attacker, checkNotNull(victim))
                 }
 
-                delayTicks(2)
+                awaitServerTicks(plugin, 2)
                 runSync {
                     val fireEvent =
                         EntityDamageEvent(
@@ -616,7 +602,7 @@ class FireAspectOverdamageIntegrationTest :
                     Bukkit.getPluginManager().callEvent(fireEvent)
                 }
 
-                waitForFireTick(fireTickSamples, timeoutTicks = 5)
+                fireTickSamples.size.shouldBeGreaterThan(0)
                 runSync {
                     requireInvulnerabilityWindow(checkNotNull(victim))
                 }
@@ -624,8 +610,6 @@ class FireAspectOverdamageIntegrationTest :
                 runSync {
                     attackCompat(attacker, checkNotNull(victim))
                 }
-
-                delayTicks(2)
 
                 val state =
                     snapshotOverdamageState(attacker, checkNotNull(victim), attackSamples, fireTickSamples)
@@ -684,7 +668,6 @@ class FireAspectOverdamageIntegrationTest :
                             attackCompat(attacker, victim)
                             ensureBurning(victim, minTicks = 200)
                         }
-                        delayTicks(12)
                     }
 
                 val environmentalAvg = environmental.average()
@@ -747,7 +730,6 @@ class FireAspectOverdamageIntegrationTest :
                             attackCompat(attacker, victim)
                             ensureBurning(victim, minTicks = 200)
                         }
-                        delayTicks(12)
                     }
 
                 val environmentalAvg = environmental.average()
@@ -810,7 +792,6 @@ class FireAspectOverdamageIntegrationTest :
                             victim.lastDamage = 0.0
                             ensureBurning(victim, minTicks = 200)
                         }
-                        delayTicks(12)
                     }
 
                 val environmentalAvg = environmental.average()
@@ -877,7 +858,6 @@ class FireAspectOverdamageIntegrationTest :
                             attackCompat(attacker, victim)
                             ensureBurning(victim, minTicks = 200)
                         }
-                        delayTicks(12)
                     }
 
                 val environmentalAvg = environmental.average()
@@ -914,11 +894,10 @@ class FireAspectOverdamageIntegrationTest :
                 }
 
             try {
+                val world = checkNotNull(Bukkit.getWorld("world"))
+                val attackerLocation = Location(world, 0.0, 100.0, 0.0)
+                val victimLocation = Location(world, 1.2, 100.0, 0.0)
                 runSync {
-                    val world = checkNotNull(Bukkit.getWorld("world"))
-                    val attackerLocation = Location(world, 0.0, 100.0, 0.0)
-                    val victimLocation = Location(world, 1.2, 100.0, 0.0)
-
                     val (fakeA, playerA) = spawnPlayer(attackerLocation)
                     fakeAttacker = fakeA
                     attacker = playerA
@@ -935,27 +914,32 @@ class FireAspectOverdamageIntegrationTest :
                         }
                     }
 
-                Bukkit.getPluginManager().registerEvents(fireTickListener, plugin)
-
                 runSync {
                     prepareVictimState(victim, maxHealthOverride = 200.0)
                 }
                 val baselineHits =
-                    countSuccessfulAttacks(attacker, victim, baselineWeapon, attempts = 30, tickDelay = 1)
+                    countSuccessfulAttacks(attacker, victim, baselineWeapon, attempts = 30)
 
+                // Sunlight can ignite the victim during the baseline, so only observe fire from here.
+                Bukkit.getPluginManager().registerEvents(fireTickListener, plugin)
                 runSync {
                     prepareVictimState(victim, maxHealthOverride = 200.0)
                 }
                 val fireHits =
-                    countSuccessfulAttacks(attacker, victim, fireWeapon, attempts = 5, tickDelay = 1).also {
-                        runSync { ensureBurning(victim, minTicks = 200) }
+                    countSuccessfulAttacks(attacker, victim, fireWeapon, attempts = 5).also {
+                        runSync {
+                            // The victim has fallen by now, and water below the spawn point would extinguish it.
+                            stabilise(victim, victimLocation)
+                            ensureBurning(victim, minTicks = 200)
+                        }
                     }
-                waitForFireTick(fireTickSamples)
+                awaitCondition(plugin, "A fire tick event") { fireTickSamples.isNotEmpty() }
                 val remainingHits =
-                    countSuccessfulAttacks(attacker, victim, fireWeapon, attempts = 25, tickDelay = 1)
+                    countSuccessfulAttacks(attacker, victim, fireWeapon, attempts = 25)
 
                 val totalFireHits = fireHits + remainingHits
                 fireTickCount.shouldBeGreaterThan(0)
+                baselineHits.shouldBeGreaterThan(0)
                 abs(totalFireHits - baselineHits).shouldBeLessThanOrEqual(2)
             } finally {
                 HandlerList.unregisterAll(fireTickListener)
@@ -987,6 +971,7 @@ class FireAspectOverdamageIntegrationTest :
                     prepareVictimState(playerV, maxHealthOverride = 200.0)
                     applyFireResistance(playerV)
                 }
+                awaitServerTicks(plugin, joinImmunityTicks)
 
                 val baselineWeapon = ItemStack(Material.DIAMOND_SWORD)
                 val fireWeapon =
@@ -1001,7 +986,6 @@ class FireAspectOverdamageIntegrationTest :
                         victim = checkNotNull(Bukkit.getPlayer(checkNotNull(fakeVictim).uuid)),
                         weapon = baselineWeapon,
                         attempts = 30,
-                        tickDelay = 1,
                     )
                 runSync {
                     val victim = checkNotNull(Bukkit.getPlayer(checkNotNull(fakeVictim).uuid))
@@ -1014,9 +998,9 @@ class FireAspectOverdamageIntegrationTest :
                         victim = checkNotNull(Bukkit.getPlayer(checkNotNull(fakeVictim).uuid)),
                         weapon = fireWeapon,
                         attempts = 30,
-                        tickDelay = 1,
                     )
 
+                fireResBaseline.shouldBeGreaterThan(0)
                 abs(fireResWithFireAspect - fireResBaseline).shouldBeLessThanOrEqual(2)
 
                 runSync {
@@ -1039,7 +1023,6 @@ class FireAspectOverdamageIntegrationTest :
                         victim = checkNotNull(blaze),
                         weapon = baselineWeapon,
                         attempts = 30,
-                        tickDelay = 1,
                     )
                 runSync {
                     prepareVictimState(checkNotNull(blaze), maxHealthOverride = 200.0)
@@ -1051,9 +1034,9 @@ class FireAspectOverdamageIntegrationTest :
                         victim = checkNotNull(blaze),
                         weapon = fireWeapon,
                         attempts = 30,
-                        tickDelay = 1,
                     )
 
+                blazeBaseline.shouldBeGreaterThan(0)
                 abs(blazeWithFireAspect - blazeBaseline).shouldBeLessThanOrEqual(2)
             } finally {
                 runSync {
@@ -1130,7 +1113,6 @@ class FireAspectOverdamageIntegrationTest :
                             attackCompat(attacker, victim)
                             ensureBurning(victim, minTicks = 200)
                         }
-                        delayTicks(12)
                     }
 
                 abs(afterburn.average() - fireProtEnvironmental.average()).shouldBeLessThan(tolerance)
@@ -1145,7 +1127,7 @@ class FireAspectOverdamageIntegrationTest :
         test("water extinguishes fire without fire tick damage") {
             lateinit var victim: Player
             var fakeVictim: FakePlayer? = null
-            var blockSnapshots: List<BlockTypeSnapshot> = emptyList()
+            var blockSnapshots: List<BlockState> = emptyList()
             val samples = mutableListOf<FireTickSample>()
 
             val listener =
@@ -1164,24 +1146,28 @@ class FireAspectOverdamageIntegrationTest :
                 }
 
             try {
+                val world = checkNotNull(Bukkit.getWorld("world"))
+                val victimLocation = Location(world, 0.5, 100.0, 0.5)
                 runSync {
-                    val world = checkNotNull(Bukkit.getWorld("world"))
-                    val victimLocation = Location(world, 0.5, 100.0, 0.5)
                     val (fakeV, playerV) = spawnPlayer(victimLocation)
                     fakeVictim = fakeV
                     victim = playerV
+                    Bukkit.getPluginManager().registerEvents(listener, plugin)
+                }
+                awaitServerTicks(plugin, joinImmunityTicks)
+                runSync {
                     prepareVictimState(victim)
                     blockSnapshots = placeWaterColumn(world, victimLocation, height = 2)
                     stabilise(victim, victimLocation)
-                    Bukkit.getPluginManager().registerEvents(listener, plugin)
                     ensureBurning(victim, minTicks = 200)
                 }
 
                 // Allow the initial tick or two to settle. Some versions may still emit
                 // an early fire damage event.
-                delayTicks(2)
+                awaitServerTicks(plugin, 2)
                 runSync { samples.clear() }
-                delayTicks(20)
+                // Burning damages once every 20 ticks.
+                awaitServerTicks(plugin, 20)
 
                 val hadPositiveDamage = samples.any { !it.cancelled && it.finalDamage > 0.0 }
                 hadPositiveDamage.shouldBe(false)
@@ -1259,23 +1245,20 @@ class FireAspectOverdamageIntegrationTest :
                 }
 
                 if (needsAttackWarmup(attackerA)) {
-                    delayTicks(6)
+                    awaitAttackRecharge(plugin, attackerA)
+                }
+                if (needsAttackWarmup(attackerB)) {
+                    awaitAttackRecharge(plugin, attackerB)
                 }
                 runSync { attackCompat(attackerA, victim) }
 
-                delayTicks(2)
+                awaitServerTicks(plugin, 2)
                 runSync {
                     val fireEvent = EntityDamageEvent(victim, EntityDamageEvent.DamageCause.FIRE_TICK, 1.0)
                     Bukkit.getPluginManager().callEvent(fireEvent)
                 }
                 runSync { requireInvulnerabilityWindow(victim) }
-
-                if (needsAttackWarmup(attackerB)) {
-                    delayTicks(6)
-                }
                 runSync { attackCompat(attackerB, victim) }
-
-                delayTicks(2)
 
                 samples.count { !it.cancelled }.shouldBeExactly(1)
             } finally {

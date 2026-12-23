@@ -10,6 +10,11 @@ import io.papermc.hangarpublishplugin.model.Platforms
 import org.gradle.api.Action
 import org.gradle.api.attributes.java.TargetJvmVersion
 import org.gradle.api.file.FileCopyDetails
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
+import org.gradle.workers.WorkAction
+import org.gradle.workers.WorkParameters
+import org.gradle.workers.WorkerExecutor
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import xyz.jpenilla.runpaper.task.RunServer
@@ -20,6 +25,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.time.Duration
+import java.util.concurrent.ConcurrentHashMap
+import javax.inject.Inject
 
 val paperVersions: List<String> =
     (property("paperVersions") as String)
@@ -607,6 +614,11 @@ fun sha1(file: File): String {
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
+// One version's failures must not stop the others from running and reporting.
+if (gradle.startParameter.taskNames.any { it.removePrefix(":") in setOf("integrationTest", "integrationTestMatrix") }) {
+    gradle.startParameter.isContinueOnFailure = true
+}
+
 tasks.register("integrationTest") {
     group = "verification"
     description = "Runs integration tests against all configured Paper versions."
@@ -627,8 +639,57 @@ abstract class PrepareLegacyPaper : RunServer() {
     override fun preExec(workingDir: Path) = Unit
 }
 
+// Gradle runs tasks of one project in sequence unless they hand their work to the Worker API.
+abstract class IntegrationTestServers : BuildService<BuildServiceParameters.None> {
+    val launches = ConcurrentHashMap<String, () -> Unit>()
+}
+
+interface ServerLaunchParameters : WorkParameters {
+    val servers: Property<IntegrationTestServers>
+    val taskPath: Property<String>
+}
+
+abstract class ServerLaunch : WorkAction<ServerLaunchParameters> {
+    override fun execute() =
+        parameters.servers
+            .get()
+            .launches
+            .remove(parameters.taskPath.get())!!()
+}
+
+abstract class IntegrationTestServer : RunServer() {
+    @get:Internal
+    abstract val servers: Property<IntegrationTestServers>
+
+    @get:Inject
+    abstract val workers: WorkerExecutor
+
+    override fun exec() {
+        val key = path
+        val pool = servers
+        pool.get().launches[key] = {
+            try {
+                super.exec()
+            } finally {
+                (standardOutput as? Closeable)?.close()
+            }
+        }
+        workers.noIsolation().submit(ServerLaunch::class.java) {
+            servers.set(pool)
+            taskPath.set(key)
+        }
+    }
+}
+
+val integrationTestServers =
+    gradle.sharedServices.registerIfAbsent("integrationTestServers", IntegrationTestServers::class) {
+        // Each server uses up to 3 GB of memory.
+        maxParallelUsages.set(
+            providers.gradleProperty("integrationTestParallelServers").map { it.toInt() }.orElse(3),
+        )
+    }
+
 val integrationTestMatrixTasks = mutableListOf<TaskProvider<Task>>()
-val integrationTestResultChecks = mutableListOf<TaskProvider<Task>>()
 val integrationTestServerJar = providers.gradleProperty("integrationTestServerJar").map { file(it) }
 
 val kotestSpecFilterProvider = providers.systemProperty("kotest.filter.specs")
@@ -646,7 +707,6 @@ for (version in integrationTestVersions) {
     val patchedPaperJar = runDir.resolve("cache/patched_$version.jar")
     val logFile = layout.buildDirectory.file("integration-test-logs/$suffix.log")
     val datapackSourceDir = layout.projectDirectory.dir("src/integrationTest/datapacks")
-    val priorChecks = integrationTestResultChecks.toList()
     val kotestLauncher =
         javaToolchains.launcherFor {
             val javaVersion = requiredJavaVersion(version, kotest = true)
@@ -659,6 +719,8 @@ for (version in integrationTestVersions) {
             encoding = "UTF-8"
             property("online-mode", false)
             property("server-ip", "127.0.0.1")
+            // Let the system choose a free port so that servers can overlap.
+            property("server-port", 0)
             destinationFile.set(runDir.resolve("server.properties"))
         }
 
@@ -734,10 +796,11 @@ for (version in integrationTestVersions) {
         }
 
     val runServerTask =
-        tasks.register<RunServer>("runServer$suffix") {
+        tasks.register<IntegrationTestServer>("runServer$suffix") {
             dependsOn(writePropsTask)
-            // These servers share the default port. Order only runs already in the task graph.
-            mustRunAfter(priorChecks)
+            servers.set(integrationTestServers)
+            usesService(integrationTestServers)
+            maxHeapSize = "2g"
             runDirectory.set(runDir)
             minecraftVersion(version)
             if (prepareLegacyPaperTask != null) {
@@ -781,10 +844,6 @@ for (version in integrationTestVersions) {
                 val stream = log.outputStream()
                 standardOutput = stream
                 errorOutput = stream
-            }
-
-            doLast {
-                (standardOutput as? Closeable)?.close()
             }
 
             doFirst {
@@ -864,7 +923,6 @@ for (version in integrationTestVersions) {
             finalizedBy(checkTask)
         }
 
-    integrationTestResultChecks.add(checkTask)
     integrationTestMatrixTasks.add(testTask)
 }
 

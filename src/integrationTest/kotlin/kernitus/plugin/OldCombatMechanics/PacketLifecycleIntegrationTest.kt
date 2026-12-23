@@ -12,7 +12,6 @@ import kernitus.plugin.OldCombatMechanics.utilities.Config
 import kernitus.plugin.OldCombatMechanics.utilities.PacketLifecycle
 import kernitus.plugin.OldCombatMechanics.utilities.PacketSupport
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
-import kotlinx.coroutines.delay
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Location
@@ -83,7 +82,7 @@ class PacketLifecycleIntegrationTest :
                     val player = checkNotNull(Bukkit.getPlayer(fake.uuid))
                     player.gameMode = GameMode.SURVIVAL
                     player.inventory.clear()
-                    delay(25 * 50L)
+                    awaitAttackRecharge(plugin, player)
                     val target = world.spawn(location.clone().add(1.0, 0.0, 0.0), Cow::class.java)
                     victim = target
                     val health = target.health

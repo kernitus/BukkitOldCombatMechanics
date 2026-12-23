@@ -10,7 +10,6 @@ import io.kotest.common.ExperimentalKotest
 import io.kotest.core.spec.style.FunSpec
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.getPlayerData
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.setPlayerData
-import kotlinx.coroutines.delay
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
@@ -49,21 +48,6 @@ class WeaponDurabilityIntegrationTest :
                         },
                     ).get()
             }
-        }
-
-        suspend fun delayTicks(ticks: Long) {
-            delay(ticks * 50L)
-        }
-
-        suspend fun waitUntilTicks(
-            maxTicks: Long,
-            condition: () -> Boolean,
-        ): Boolean {
-            repeat(maxTicks.toInt()) {
-                if (condition()) return true
-                delayTicks(1)
-            }
-            return condition()
         }
 
         fun scoreAttackMethodLocal(method: java.lang.reflect.Method): Int {
@@ -300,15 +284,13 @@ class WeaponDurabilityIntegrationTest :
             }
 
             try {
-                repeat(40) {
-                    if (attacker.isOnline && attacker.isValid && victim.isValid && !victim.isDead) {
-                        if (attacker.world.players.contains(attacker) &&
-                            attacker.world.entities.any { it.uniqueId == victim.uniqueId }
-                        ) {
-                            return@repeat
-                        }
-                    }
-                    delayTicks(1)
+                awaitCondition(testPlugin, "The attacker and the victim joining the world") {
+                    attacker.isOnline &&
+                        attacker.isValid &&
+                        victim.isValid &&
+                        !victim.isDead &&
+                        attacker.world.players.contains(attacker) &&
+                        attacker.world.entities.any { it.uniqueId == victim.uniqueId }
                 }
                 block(attacker, victim)
             } finally {
@@ -333,7 +315,7 @@ class WeaponDurabilityIntegrationTest :
                         val direction = victim.location.toVector().subtract(attacker.location.toVector())
                         attacker.teleport(attacker.location.setDirection(direction))
                     }
-                    delayTicks(5)
+                    awaitServerTicks(testPlugin, 5)
                     appendDebug(
                         "invuln:state attackerValid=${attacker.isValid} victimValid=${victim.isValid} " +
                             "victimDead=${victim.isDead} " +
@@ -389,15 +371,15 @@ class WeaponDurabilityIntegrationTest :
                                 EntityDamageEvent(victim, EntityDamageEvent.DamageCause.CUSTOM, 0.1),
                             )
                         }
-                        delayTicks(1)
                         appendDebug("invuln:afterManualEvent allDamageEvents=${allDamageEventCount.get()}")
+                        // Each swing needs the previous one's next-tick lastDamage reset, which Paper 1.9 can run
+                        // after this test's own task in the same tick.
                         runSync { attackNms(attacker, victim) }
-                        delayTicks(1)
+                        awaitServerTicks(testPlugin, 2)
                         repeat(10) {
                             runSync { attackNms(attacker, victim) }
-                            delayTicks(1)
+                            awaitServerTicks(testPlugin, 2)
                         }
-                        delayTicks(2)
                     } finally {
                         runSync { HandlerList.unregisterAll(listener) }
                     }
@@ -411,7 +393,6 @@ class WeaponDurabilityIntegrationTest :
                     if (totalHits == 0) {
                         val beforeHealth = victim.health
                         runSync { victim.damage(1.0, attacker) }
-                        delayTicks(1)
                         appendDebug(
                             "invuln:afterDamage totalHits=${totalHitCount.get()} " +
                                 "cancelledHits=${cancelledHitCount.get()} healthBefore=$beforeHealth " +
@@ -426,21 +407,6 @@ class WeaponDurabilityIntegrationTest :
                             "itemDamageEvents=$damageEvents itemDamage=$actualDamage",
                     )
 
-                    if (hits <= 0) {
-                        // Retry a few swings in case legacy fake player validity lagged.
-                        repeat(5) {
-                            runSync {
-                                victim.noDamageTicks = 0
-                                attackNms(attacker, victim)
-                            }
-                            delayTicks(1)
-                        }
-                    }
-
-                    val finalHits = hitCount.get()
-                    val finalDamageEvents = itemDamageCount.get()
-                    val finalItemDamage = getItemDamage(attacker.inventory.itemInMainHand)
-
                     val isModern =
                         kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
                             .versionIsNewerOrEqualTo(1, 12, 0)
@@ -449,14 +415,14 @@ class WeaponDurabilityIntegrationTest :
                         return@withAttackerAndVictim
                     }
 
-                    if (finalHits <= 0) {
-                        error("Expected at least one successful hit, got $finalHits")
+                    if (hits <= 0) {
+                        error("Expected at least one successful hit, got $hits")
                     }
 
-                    if (finalDamageEvents != finalHits || finalItemDamage != finalHits) {
+                    if (damageEvents != hits || actualDamage != hits) {
                         error(
-                            "Durability changed per click, not per hit: hits=$finalHits " +
-                                "itemDamageEvents=$finalDamageEvents itemDamage=$finalItemDamage",
+                            "Durability changed per click, not per hit: hits=$hits " +
+                                "itemDamageEvents=$damageEvents itemDamage=$actualDamage",
                         )
                     }
                 } catch (e: Throwable) {
@@ -480,7 +446,7 @@ class WeaponDurabilityIntegrationTest :
                         val direction = victim.location.toVector().subtract(attacker.location.toVector())
                         attacker.teleport(attacker.location.setDirection(direction))
                     }
-                    delayTicks(5)
+                    awaitServerTicks(testPlugin, 5)
                     appendDebug(
                         "expire:state attackerValid=${attacker.isValid} victimValid=${victim.isValid} " +
                             "victimDead=${victim.isDead} " +
@@ -536,15 +502,13 @@ class WeaponDurabilityIntegrationTest :
                                 EntityDamageEvent(victim, EntityDamageEvent.DamageCause.CUSTOM, 0.1),
                             )
                         }
-                        delayTicks(1)
                         appendDebug("expire:afterManualEvent allDamageEvents=${allDamageEventCount.get()}")
-                        repeat(2) { attempt ->
-                            runSync { attackNms(attacker, victim) }
-                            waitUntilTicks(4) { hitCount.get() > attempt }
-                            waitUntilTicks((victim.maximumNoDamageTicks + 2).toLong()) {
-                                !victim.isValid || victim.noDamageTicks <= 0
-                            }
+                        runSync { attackNms(attacker, victim) }
+                        // A victim that dies first cannot be hit again, which the hit count reports.
+                        awaitCondition(testPlugin, "The victim's invulnerability expiring") {
+                            !victim.isValid || victim.noDamageTicks <= 0
                         }
+                        runSync { attackNms(attacker, victim) }
                     } finally {
                         runSync { HandlerList.unregisterAll(listener) }
                     }
@@ -558,7 +522,6 @@ class WeaponDurabilityIntegrationTest :
                     if (totalHits == 0) {
                         val beforeHealth = victim.health
                         runSync { victim.damage(1.0, attacker) }
-                        delayTicks(1)
                         appendDebug(
                             "expire:afterDamage totalHits=${totalHitCount.get()} " +
                                 "cancelledHits=${cancelledHitCount.get()} healthBefore=$beforeHealth " +
@@ -573,19 +536,6 @@ class WeaponDurabilityIntegrationTest :
                             "itemDamageEvents=$damageEvents itemDamage=$actualDamage",
                     )
 
-                    if (hits < 2) {
-                        repeat(4) {
-                            runSync { attackNms(attacker, victim) }
-                            waitUntilTicks((victim.maximumNoDamageTicks + 2).toLong()) {
-                                hitCount.get() >= 2 || !victim.isValid || victim.noDamageTicks <= 0
-                            }
-                        }
-                    }
-
-                    val finalHits = hitCount.get()
-                    val finalDamageEvents = itemDamageCount.get()
-                    val finalItemDamage = getItemDamage(attacker.inventory.itemInMainHand)
-
                     val isModern =
                         kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
                             .versionIsNewerOrEqualTo(1, 12, 0)
@@ -596,14 +546,14 @@ class WeaponDurabilityIntegrationTest :
 
                     val expectedHits = 2
 
-                    if (finalHits < expectedHits) {
-                        error("Expected at least $expectedHits hits after invulnerability expiry, got $finalHits")
+                    if (hits < expectedHits) {
+                        error("Expected at least $expectedHits hits after invulnerability expiry, got $hits")
                     }
 
-                    if (finalDamageEvents != finalHits || finalItemDamage != finalHits) {
+                    if (damageEvents != hits || actualDamage != hits) {
                         error(
-                            "Durability did not match hits: hits=$finalHits " +
-                                "itemDamageEvents=$finalDamageEvents itemDamage=$finalItemDamage",
+                            "Durability did not match hits: hits=$hits " +
+                                "itemDamageEvents=$damageEvents itemDamage=$actualDamage",
                         )
                     }
                 } catch (e: Throwable) {

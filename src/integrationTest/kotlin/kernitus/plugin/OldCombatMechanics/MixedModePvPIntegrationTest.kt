@@ -6,7 +6,6 @@
 
 package kernitus.plugin.OldCombatMechanics
 
-import com.cryptomorin.xseries.XEntityType
 import com.cryptomorin.xseries.XPotion
 import com.google.common.base.Function
 import io.kotest.common.ExperimentalKotest
@@ -24,15 +23,19 @@ import kernitus.plugin.OldCombatMechanics.utilities.Config
 import kernitus.plugin.OldCombatMechanics.utilities.damage.OCMEntityDamageByEntityEvent
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.getPlayerData
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.setPlayerData
+import kotlinx.coroutines.withContext
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.Material
-import org.bukkit.World
+import org.bukkit.block.BlockState
 import org.bukkit.entity.Entity
-import org.bukkit.entity.EntityType
 import org.bukkit.entity.FishHook
 import org.bukkit.entity.Player
+import org.bukkit.entity.Zombie
+import org.bukkit.event.EventPriority
+import org.bukkit.event.HandlerList
+import org.bukkit.event.Listener
 import org.bukkit.event.entity.EntityDamageByEntityEvent
 import org.bukkit.event.entity.EntityDamageEvent
 import org.bukkit.event.entity.ProjectileHitEvent
@@ -40,10 +43,7 @@ import org.bukkit.event.player.PlayerItemDamageEvent
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.java.JavaPlugin
 import org.bukkit.potion.PotionEffect
-import org.bukkit.projectiles.ProjectileSource
 import org.bukkit.util.Vector
-import java.lang.reflect.InvocationHandler
-import java.lang.reflect.Proxy
 import java.util.EnumMap
 import java.util.Locale
 import java.util.UUID
@@ -95,6 +95,7 @@ class MixedModePvPIntegrationTest :
         lateinit var nonPlayerAttacker: Entity
         lateinit var fakeAttacker: FakePlayer
         lateinit var fakeDefender: FakePlayer
+        val floor = mutableListOf<BlockState>()
 
         extensions(MainThreadDispatcherExtension(testPlugin))
 
@@ -525,248 +526,73 @@ class MixedModePvPIntegrationTest :
             pendingKnockbackMap().remove(uuid)
         }
 
-        fun createFakeHook(
-            rodder: Player,
-            location: Location,
-            nearbyHitEntity: Entity? = null,
-        ): FishHook {
-            val id = UUID.randomUUID()
-            val hookType = XEntityType.FISHING_BOBBER.get() ?: error("Fishing bobber entity type missing")
-            var velocity = Vector(0.0, 0.0, 0.0)
-            val hookWorld =
-                if (nearbyHitEntity == null) {
-                    location.world
-                } else {
-                    Proxy.newProxyInstance(
-                        World::class.java.classLoader,
-                        arrayOf(World::class.java),
-                    ) { _, method, args ->
-                        when (method.name) {
-                            "getNearbyEntities" -> {
-                                listOf(nearbyHitEntity)
-                            }
+        /** Casts a real hook along +X and returns the defender's velocity after every listener has handled the hit. */
+        suspend fun castHookAtDefender(): Vector {
+            val world = defender.world
+            check(attacker.teleport(Location(world, 0.5, 100.0, 0.5, -90f, 0f)))
+            check(defender.teleport(Location(world, 2.0, 100.0, 0.5)))
+            var hookLocation: Location? = null
+            var velocity: Vector? = null
+            val listener = object : Listener {}
 
-                            else -> {
-                                method.invoke(location.world, *(args ?: emptyArray()))
-                            }
-                        }
-                    } as World
-                }
-            val handler =
-                InvocationHandler { _, method, args ->
-                    when (method.name) {
-                        "getUniqueId" -> {
-                            return@InvocationHandler id
-                        }
-
-                        "getVelocity" -> {
-                            return@InvocationHandler velocity
-                        }
-
-                        "setVelocity" -> {
-                            velocity = (args?.get(0) as? Vector) ?: velocity
-                            return@InvocationHandler null
-                        }
-
-                        "getShooter" -> {
-                            return@InvocationHandler rodder as ProjectileSource
-                        }
-
-                        "setShooter" -> {
-                            return@InvocationHandler null
-                        }
-
-                        "getType" -> {
-                            return@InvocationHandler hookType
-                        }
-
-                        "isValid" -> {
-                            return@InvocationHandler true
-                        }
-
-                        "remove" -> {
-                            return@InvocationHandler null
-                        }
-
-                        "getWorld" -> {
-                            return@InvocationHandler hookWorld
-                        }
-
-                        "getLocation" -> {
-                            return@InvocationHandler location.clone()
-                        }
-                    }
-
-                    return@InvocationHandler when (method.returnType) {
-                        java.lang.Boolean.TYPE -> false
-                        java.lang.Integer.TYPE -> 0
-                        java.lang.Long.TYPE -> 0L
-                        java.lang.Float.TYPE -> 0f
-                        java.lang.Double.TYPE -> 0.0
-                        java.lang.Void.TYPE -> null
-                        else -> null
-                    }
-                }
-
-            val interfaces = mutableListOf<Class<*>>(FishHook::class.java)
-            runCatching { Class.forName("org.bukkit.entity.Fish") }
-                .getOrNull()
-                ?.takeIf { it.isInterface }
-                ?.let { interfaces.add(it) }
-            return Proxy.newProxyInstance(
-                FishHook::class.java.classLoader,
-                interfaces.toTypedArray(),
-                handler,
-            ) as FishHook
-        }
-
-        fun createVelocityRecordingPlayer(delegate: Player): Pair<Player, () -> Vector> {
-            val id = UUID.randomUUID()
-            var velocity = Vector(0.0, 0.0, 0.0)
-            val handler =
-                InvocationHandler { proxy, method, args ->
-                    when (method.name) {
-                        "getUniqueId" -> {
-                            return@InvocationHandler id
-                        }
-
-                        "getName" -> {
-                            return@InvocationHandler "velocity-target"
-                        }
-
-                        "getWorld" -> {
-                            return@InvocationHandler delegate.world
-                        }
-
-                        "getLocation" -> {
-                            return@InvocationHandler delegate.location.clone()
-                        }
-
-                        "getVelocity" -> {
-                            return@InvocationHandler velocity
-                        }
-
-                        "setVelocity" -> {
-                            velocity = (args?.get(0) as? Vector) ?: velocity
-                            return@InvocationHandler null
-                        }
-
-                        "getNoDamageTicks" -> {
-                            return@InvocationHandler 0
-                        }
-
-                        "getMaximumNoDamageTicks" -> {
-                            return@InvocationHandler 20
-                        }
-
-                        "getGameMode" -> {
-                            return@InvocationHandler GameMode.SURVIVAL
-                        }
-
-                        "damage" -> {
-                            // Model the damage event as well as velocity so cancellation observers run.
-                            val source = args?.getOrNull(1) as? Entity
-                            if (source != null) {
-                                Bukkit.getPluginManager().callEvent(
-                                    EntityDamageByEntityEvent(
-                                        source,
-                                        proxy as Player,
-                                        EntityDamageEvent.DamageCause.ENTITY_ATTACK,
-                                        (args[0] as Number).toDouble(),
-                                    ),
-                                )
-                            }
-                            return@InvocationHandler null
-                        }
-
-                        "equals" -> {
-                            return@InvocationHandler false
-                        }
-
-                        "hashCode" -> {
-                            return@InvocationHandler id.hashCode()
-                        }
-
-                        "toString" -> {
-                            return@InvocationHandler "VelocityRecordingPlayer($id)"
-                        }
-                    }
-
-                    return@InvocationHandler when (method.returnType) {
-                        java.lang.Boolean.TYPE -> false
-                        java.lang.Integer.TYPE -> 0
-                        java.lang.Long.TYPE -> 0L
-                        java.lang.Float.TYPE -> 0f
-                        java.lang.Double.TYPE -> 0.0
-                        java.lang.Void.TYPE -> null
-                        else -> null
-                    }
-                }
-            val player =
-                Proxy.newProxyInstance(
-                    Player::class.java.classLoader,
-                    arrayOf(Player::class.java),
-                    handler,
-                ) as Player
-            return player to { velocity }
-        }
-
-        fun createProjectileHitEvent(
-            hook: FishHook,
-            hitEntity: Entity,
-        ): ProjectileHitEvent {
-            val getHitEntityMethod =
-                runCatching { ProjectileHitEvent::class.java.getMethod("getHitEntity") }.getOrNull()
-            for (constructor in ProjectileHitEvent::class.java.constructors) {
-                val params = constructor.parameterTypes
-                val args = arrayOfNulls<Any>(params.size)
-                var ok = true
-
-                for (index in params.indices) {
-                    args[index] =
-                        when {
-                            FishHook::class.java.isAssignableFrom(params[index]) -> hook
-                            org.bukkit.entity.Projectile::class.java.isAssignableFrom(params[index]) -> hook
-                            Entity::class.java.isAssignableFrom(params[index]) -> hitEntity
-                            params[index].name == "org.bukkit.block.Block" -> null
-                            params[index].name == "org.bukkit.block.BlockFace" -> null
-                            else -> null
-                        }
-                    if (args[index] == null && params[index].isPrimitive) {
-                        ok = false
-                        break
-                    }
-                }
-
-                if (!ok) continue
-                val event =
-                    runCatching { constructor.newInstance(*args) as ProjectileHitEvent }.getOrNull()
-                        ?: continue
-                if (event.entity.uniqueId != hook.uniqueId) continue
-                if (getHitEntityMethod != null) {
-                    val reportedHit = getHitEntityMethod.invoke(event) as? Entity ?: continue
-                    if (reportedHit.uniqueId != hitEntity.uniqueId) continue
-                }
-                return event
+            fun observe(
+                priority: EventPriority,
+                action: (ProjectileHitEvent) -> Unit,
+            ) {
+                Bukkit.getPluginManager().registerEvent(
+                    ProjectileHitEvent::class.java,
+                    listener,
+                    priority,
+                    { _, raw ->
+                        val event = raw as ProjectileHitEvent
+                        if (event.entity is FishHook && event.entity.shooter == attacker) action(event)
+                    },
+                    testPlugin,
+                )
             }
 
-            error("No compatible ProjectileHitEvent constructor found for this server version")
+            // The result depends on the velocity from before the hit, so start every hit at rest.
+            observe(EventPriority.LOWEST) { defender.velocity = Vector() }
+            observe(EventPriority.MONITOR) {
+                hookLocation = it.entity.location
+                velocity = defender.velocity.clone()
+            }
+            try {
+                useProjectileItem(attacker, Material.FISHING_ROD)
+                awaitCondition(testPlugin, "Fishing hook collision") { velocity != null }
+            } finally {
+                HandlerList.unregisterAll(listener)
+                nativeTestProjectiles(attacker).forEach { removeNativeTestProjectile(it) }
+            }
+            // Paper 1.9 does not report the hit entity. Only the defender can stop the hook before it passes them.
+            check(checkNotNull(hookLocation).x < defender.location.x) { "The hook missed the defender" }
+            return checkNotNull(velocity)
         }
 
         beforeSpec {
-            runSync {
+            withContext(BukkitMainThreadDispatcher(testPlugin)) {
                 val world = checkNotNull(Bukkit.getServer().getWorld("world"))
+                for (x in -1..4) {
+                    for (z in -1..1) {
+                        val block = world.getBlockAt(x, 99, z)
+                        floor.add(block.state)
+                        block.type = Material.STONE
+                    }
+                }
                 fakeAttacker = FakePlayer(testPlugin)
                 fakeDefender = FakePlayer(testPlugin)
                 fakeAttacker.spawn(Location(world, 0.0, 100.0, 0.0))
                 fakeDefender.spawn(Location(world, 1.5, 100.0, 0.0))
                 attacker = checkNotNull(Bukkit.getPlayer(fakeAttacker.uuid))
                 defender = checkNotNull(Bukkit.getPlayer(fakeDefender.uuid))
+                // Without AI the zombie is only a damage source and cannot push or hit the players.
                 nonPlayerAttacker =
-                    world.spawnEntity(
-                        Location(world, 3.0, 100.0, 0.0),
-                        EntityType.ZOMBIE,
-                    )
+                    world.spawn(Location(world, 3.0, 100.0, 0.0), Zombie::class.java).apply { setAI(false) }
+                // Login immunity lasts 60 player ticks. Paper 1.12 reports it through getNoDamageTicks, whose setter
+                // cannot clear it, and modern servers do not report it at all.
+                awaitCondition(testPlugin, "Expiry of both players' login immunity") {
+                    listOf(attacker, defender).all { it.ticksLived >= 65 && it.noDamageTicks == 0 }
+                }
             }
         }
 
@@ -775,6 +601,7 @@ class MixedModePvPIntegrationTest :
                 nonPlayerAttacker.remove()
                 fakeAttacker.removePlayer()
                 fakeDefender.removePlayer()
+                floor.forEach { it.update(true, false) }
             }
         }
 
@@ -1144,43 +971,25 @@ class MixedModePvPIntegrationTest :
         context("old fishing knockback direct PvP") {
             test("old fishing knockback applies old velocity when only the rodder is old-mode") {
                 withMixedModeOldFishingKnockbackConfig {
-                    runSync {
-                        setModeset(attacker, "old")
-                        setModeset(defender, "new")
-                        val world = defender.world
-                        check(attacker.teleport(Location(world, 0.0, 100.0, 0.0)))
-                        check(defender.teleport(Location(world, 1.5, 100.0, 0.0)))
-                        val (target, targetVelocity) = createVelocityRecordingPlayer(defender)
+                    setModeset(attacker, "old")
+                    setModeset(defender, "new")
 
-                        val hook = createFakeHook(attacker, target.location.clone().add(0.1, 0.0, 0.0), target)
-                        val event = createProjectileHitEvent(hook, target)
-                        oldFishingKnockbackModule.onRodLand(event)
-
-                        val velocity = targetVelocity()
-                        velocity.x shouldBe (0.4 plusOrMinus 0.0001)
-                        velocity.y shouldBe (0.4 plusOrMinus 0.0001)
-                        velocity.z shouldBe (0.0 plusOrMinus 0.0001)
-                    }
+                    val velocity = castHookAtDefender()
+                    velocity.x shouldBe (0.4 plusOrMinus 0.0001)
+                    velocity.y shouldBe (0.4 plusOrMinus 0.0001)
+                    velocity.z shouldBe (0.0 plusOrMinus 0.0001)
                 }
             }
 
             test("old fishing knockback does not apply old velocity when only the target is old-mode") {
                 withMixedModeOldFishingKnockbackConfig {
-                    runSync {
-                        setModeset(attacker, "new")
-                        setModeset(defender, "old")
-                        val (target, targetVelocity) = createVelocityRecordingPlayer(defender)
-                        val originalVelocity = targetVelocity()
+                    setModeset(attacker, "new")
+                    setModeset(defender, "old")
 
-                        val hook = createFakeHook(attacker, target.location.clone().add(0.1, 0.0, 0.0), target)
-                        val event = createProjectileHitEvent(hook, target)
-                        oldFishingKnockbackModule.onRodLand(event)
-
-                        val velocity = targetVelocity()
-                        velocity.x shouldBe (originalVelocity.x plusOrMinus 0.0001)
-                        velocity.y shouldBe (originalVelocity.y plusOrMinus 0.0001)
-                        velocity.z shouldBe (originalVelocity.z plusOrMinus 0.0001)
-                    }
+                    val velocity = castHookAtDefender()
+                    velocity.x shouldBe (0.0 plusOrMinus 0.0001)
+                    velocity.y shouldBe (0.0 plusOrMinus 0.0001)
+                    velocity.z shouldBe (0.0 plusOrMinus 0.0001)
                 }
             }
         }

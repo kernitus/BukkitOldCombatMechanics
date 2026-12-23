@@ -382,7 +382,7 @@ class OldCriticalHitsIntegrationTest :
                         attacker.fallDistance = 2f
                         setOnGround(attacker, false)
                     }
-                    awaitServerTick(testPlugin)
+                    awaitServerTicks(testPlugin)
                     runSync {
                         attacker.isSprinting = sprinting
                         attacker.velocity = Vector(0.0, -0.1, 0.0)

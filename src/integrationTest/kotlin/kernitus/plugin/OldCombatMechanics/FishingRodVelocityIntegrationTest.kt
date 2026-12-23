@@ -12,7 +12,6 @@ import io.kotest.matchers.doubles.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import kernitus.plugin.OldCombatMechanics.module.ModuleFishingRodVelocity
 import kernitus.plugin.OldCombatMechanics.utilities.reflection.Reflector
-import kotlinx.coroutines.delay
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
@@ -371,8 +370,12 @@ class FishingRodVelocityIntegrationTest :
                     hookWithModule.velocity = start
                 }
 
-                // Wait for at least one tick of the module's gravity adjustment
-                delay(3 * 50L)
+                // The module corrects gravity in the tick after each native hook tick, so at the second native
+                // tick at least one correction has been applied.
+                val launchAge = hookWithModule.ticksLived
+                awaitCondition(testPlugin, "The hook's second native tick") {
+                    hookWithModule.ticksLived >= launchAge + 2
+                }
 
                 val yBaseline = runSync { hookBaseline.velocity.y }
                 val yWithModule = runSync { hookWithModule.velocity.y }

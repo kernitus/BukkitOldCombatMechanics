@@ -26,7 +26,6 @@ import kernitus.plugin.OldCombatMechanics.utilities.Config
 import kernitus.plugin.OldCombatMechanics.utilities.damage.OCMEntityDamageByEntityEvent
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.getPlayerData
 import kernitus.plugin.OldCombatMechanics.utilities.storage.PlayerStorage.setPlayerData
-import kotlinx.coroutines.delay
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Location
@@ -60,6 +59,7 @@ import org.bukkit.potion.PotionEffectType
 import org.bukkit.potion.PotionType
 import org.bukkit.util.Vector
 import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
 import java.util.concurrent.Callable
 
 @OptIn(ExperimentalKotest::class)
@@ -620,9 +620,11 @@ class OldPotionEffectsIntegrationTest :
                         ?: error("Attack damage attribute missing on player")
                     player.addPotionEffect(effect, true)
                 }
-                delay(50)
+                val ageAtEffect = player.ticksLived
+                awaitCondition(testPlugin, "A native player tick with Weakness") { player.ticksLived > ageAtEffect }
                 var afterDamage = 0.0
                 runSync {
+                    player.hasPotionEffect(PotionEffectType.WEAKNESS).shouldBeTrue()
                     afterDamage = player.getAttribute(attackAttribute)?.value
                         ?: error("Attack damage attribute missing on player")
                 }
@@ -641,9 +643,11 @@ class OldPotionEffectsIntegrationTest :
                         ?: error("Attack damage attribute missing on player")
                     player.addPotionEffect(PotionEffect(PotionEffectType.WEAKNESS, 200, -1), true)
                 }
-                delay(50)
+                val ageAtEffect = player.ticksLived
+                awaitCondition(testPlugin, "A native player tick with Weakness") { player.ticksLived > ageAtEffect }
                 var afterDamage = 0.0
                 runSync {
+                    player.hasPotionEffect(PotionEffectType.WEAKNESS).shouldBeTrue()
                     afterDamage = player.getAttribute(attackAttribute)?.value
                         ?: error("Attack damage attribute missing on player")
                 }
@@ -780,7 +784,6 @@ class OldPotionEffectsIntegrationTest :
 
                         Bukkit.getPluginManager().registerEvents(listener, testPlugin)
                     }
-                    delay(200)
 
                     fun attackDamage(): Double {
                         val attribute =
@@ -820,16 +823,13 @@ class OldPotionEffectsIntegrationTest :
                         }
                     }
 
-                    suspend fun record(
+                    fun record(
                         label: String,
                         expectedDamage: Double,
                         action: () -> Unit,
                     ): Boolean {
                         val before = events.size
-                        runSync {
-                            Bukkit.getScheduler().runTask(testPlugin, Runnable { action() })
-                        }
-                        delay(150)
+                        runSync { action() }
                         val fired = events.size > before
                         testPlugin.logger.info(
                             "Weakness diagnostic [$label] fired=$fired " +
@@ -856,9 +856,8 @@ class OldPotionEffectsIntegrationTest :
                         victim.noDamageTicks = 0
                         victim.lastDamage = 0.0
                     }
-                    delay(100)
-                    val baselineDamage = attackDamage()
                     awaitAttackRecharge(testPlugin, attacker)
+                    val baselineDamage = attackDamage()
                     record("baseline", baselineDamage) {
                         attackCompat(attacker, victim)
                     }
@@ -876,9 +875,8 @@ class OldPotionEffectsIntegrationTest :
                         victim.noDamageTicks = 0
                         victim.lastDamage = 0.0
                     }
-                    delay(100)
-                    val weakDamage = attackDamage()
                     awaitAttackRecharge(testPlugin, attacker)
+                    val weakDamage = attackDamage()
                     record("weakness-no-invuln", weakDamage) {
                         attackCompat(attacker, victim)
                     }
@@ -887,7 +885,6 @@ class OldPotionEffectsIntegrationTest :
                         victim.noDamageTicks = victim.maximumNoDamageTicks
                         victim.lastDamage = 20.0
                     }
-                    delay(100)
                     awaitAttackRecharge(testPlugin, attacker)
                     record("weakness-invuln", weakDamage) {
                         attackCompat(attacker, victim)
@@ -943,7 +940,16 @@ class OldPotionEffectsIntegrationTest :
                 },
             ) {
                 val item = createPotionItem(Material.SPLASH_POTION, findSamplePotionCase())
-                val launched = player.launchProjectile(SplashPotion::class.java, null) { potion -> potion.item = item }
+                // The initialiser is org.bukkit.util.Consumer or java.util.function.Consumer, depending on the server.
+                val launch =
+                    Player::class.java.methods.first { it.name == "launchProjectile" && it.parameterCount == 3 }
+                val consumer = launch.parameterTypes[2]
+                val initialiser =
+                    Proxy.newProxyInstance(consumer.classLoader, arrayOf(consumer)) { _, _, arguments ->
+                        (arguments.single() as SplashPotion).item = item
+                        null
+                    }
+                val launched = launch.invoke(player, SplashPotion::class.java, null, initialiser) as SplashPotion
                 try {
                     launched.isValid.shouldBeTrue()
                     launched.item.isSimilar(item).shouldBeTrue()
@@ -1258,7 +1264,6 @@ class OldPotionEffectsIntegrationTest :
                             runSync {
                                 attackCompat(player, victim)
                             }
-                            delay(200)
                         } finally {
                             HandlerList.unregisterAll(listener)
                         }
@@ -1307,7 +1312,6 @@ class OldPotionEffectsIntegrationTest :
                         player.activePotionEffects.forEach { player.removePotionEffect(it.type) }
                         player.addPotionEffect(PotionEffect(XPotion.STRENGTH.get()!!, 200, 1), true)
                     }
-                    delay(50)
                     val strengthDamage = captureDamage(strengthVictim)
                     runSync { strengthVictim.remove() }
 
@@ -1412,7 +1416,6 @@ class OldPotionEffectsIntegrationTest :
                             runSync {
                                 attackCompat(player, victim)
                             }
-                            delay(200)
                         } finally {
                             HandlerList.unregisterAll(listener)
                         }
@@ -1461,7 +1464,6 @@ class OldPotionEffectsIntegrationTest :
                         player.activePotionEffects.forEach { player.removePotionEffect(it.type) }
                         player.addPotionEffect(PotionEffect(XPotion.STRENGTH.get()!!, 200, 1), true)
                     }
-                    delay(50)
                     val strengthDamage = captureDamage(strengthVictim)
                     runSync { strengthVictim.remove() }
 
@@ -1533,7 +1535,6 @@ class OldPotionEffectsIntegrationTest :
                             runSync {
                                 attackCompat(player, victim)
                             }
-                            delay(200)
                         } finally {
                             HandlerList.unregisterAll(listener)
                         }
@@ -1582,7 +1583,6 @@ class OldPotionEffectsIntegrationTest :
                         player.activePotionEffects.forEach { player.removePotionEffect(it.type) }
                         player.addPotionEffect(PotionEffect(XPotion.STRENGTH.get()!!, 200, 2), true)
                     }
-                    delay(50)
                     val strengthDamage = captureDamage(strengthVictim)
                     runSync { strengthVictim.remove() }
 
@@ -1654,7 +1654,6 @@ class OldPotionEffectsIntegrationTest :
                             runSync {
                                 attackCompat(player, victim)
                             }
-                            delay(200)
                         } finally {
                             HandlerList.unregisterAll(listener)
                         }
@@ -1703,7 +1702,6 @@ class OldPotionEffectsIntegrationTest :
                         player.activePotionEffects.forEach { player.removePotionEffect(it.type) }
                         player.addPotionEffect(PotionEffect(XPotion.STRENGTH.get()!!, 200, 0), true)
                     }
-                    delay(50)
                     val strengthDamage = captureDamage(strengthVictim)
                     runSync { strengthVictim.remove() }
 
@@ -1775,7 +1773,6 @@ class OldPotionEffectsIntegrationTest :
                             runSync {
                                 attackCompat(player, victim)
                             }
-                            delay(200)
                         } finally {
                             HandlerList.unregisterAll(listener)
                         }
@@ -1824,7 +1821,6 @@ class OldPotionEffectsIntegrationTest :
                         player.activePotionEffects.forEach { player.removePotionEffect(it.type) }
                         player.addPotionEffect(PotionEffect(XPotion.STRENGTH.get()!!, 200, 1), true)
                     }
-                    delay(50)
                     val strengthDamage = captureDamage(strengthVictim)
                     runSync { strengthVictim.remove() }
 

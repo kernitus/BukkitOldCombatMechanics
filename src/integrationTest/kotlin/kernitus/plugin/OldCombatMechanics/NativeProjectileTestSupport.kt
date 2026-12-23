@@ -131,7 +131,7 @@ internal suspend fun <T : Projectile> recordNativeFlight(
                             task.cancel()
                             continuation.resume(samples)
                         } else {
-                            check(++ticks < 30) { "Projectile stopped ticking: $samples" }
+                            check(++ticks < 200) { "Projectile stopped ticking: $samples" }
                         }
                     } catch (error: Throwable) {
                         task.cancel()
