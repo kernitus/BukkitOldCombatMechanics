@@ -44,6 +44,7 @@ If the user asks only for revised prose, provide the complete replacement PR bod
 ## Writing rules
 
 - Describe only final shipped user-visible behaviour.
+- Include only what changes for users between the last official release and this one. Check each entry against the last release's code, and leave out behaviour that already existed there, even if the description is accurate.
 - Do **not** mention interim development churn. If a regression was introduced and fixed between releases and never reached users, omit it entirely or fold it into the final behaviour without saying it regressed.
 - Avoid noisy implementation, refactor, build, formatting, dependency, and test-only entries unless they matter to server owners, administrators, plugin integrators, or players.
 - Prefer clear categories such as `Highlights`, `Fixes`, `Compatibility`, `Configuration`, `API and integrations`, or `Maintenance` when they help readers scan the release.
