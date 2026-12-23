@@ -19,7 +19,7 @@ Fine‑tune Minecraft combat, movement, and item balance without breaking your s
 - 🗺️ **Modesets:** ship different rules for different worlds or players; perfect for PvP networks, BedWars/SkyWars-style minigames, duels, KitPvP, FFA, practice arenas, and mixed PvP/PvE.
 - 🔌 **Plugin-friendly API:** integrate OCM with game logic by applying session-only per-player module overrides, managing player modesets, and checking whether modules are effectively enabled.
 - ⏪ **Backwards‑friendly:** supports Minecraft 1.9 to latest, with Java 8 plugin bytecode; integrates cleanly with PlaceholderAPI and PacketEvents.
-- ✅ **Tested for you:** targeted integration tests run on real Paper servers across legacy and modern versions.
+- ✅ **Tested for you:** integration tests run on real Paper servers across old and new Minecraft versions for every release.
 - 💸 **Zero cost:** fully open source, optional basic telemetry (bStats only), no paywalls.
 
 **Quick start** ⚡
