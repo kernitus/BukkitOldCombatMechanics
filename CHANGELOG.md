@@ -2,89 +2,72 @@
 
 ## [2.9.0](https://github.com/kernitus/BukkitOldCombatMechanics/compare/v2.8.1...v2.9.0) (2026-12-23)
 
+This release supports Minecraft 26.4 and 26.4.1, adds Folia support, brings back Spigot support, and adds 1.8-style bow boosting and an option to stop right-click armour swapping. It also corrects many damage, armour, cooldown and configuration problems, some of which change combat balance.
+
+### Upgrading from 2.8.1
+
+- **Check your configuration before restarting.** OCM now disables itself at startup, with an error in the console, for three mistakes that 2.8.1 let through: a world whose modesets are not written as a list, a module that appears twice in the same list, and two modeset names that differ only in capitals.
+- **Players on 26.4 may be disconnected from some older servers.** This can happen when they join through ViaVersion 5.13 or later on Paper 1.16.5 and older, and possibly on Spigot. The cause is a bug in PacketEvents 2.15.1, which OCM includes. PacketEvents 2.15.2 should help once it is released: install it as a separate plugin, and OCM will use it instead of its own copy.
+- **Ender pearls fly less far.** `disable-enderpearl-cooldown`, which is on by default, now keeps the game's own throw instead of launching pearls faster than normal.
+- **Armour with Unbreaking wears faster on recent Minecraft versions.** `old-armour-durability`, which is on by default, applied Unbreaking twice there, so this armour lasted too long.
+- **Smite and Bane of Arthropods weapons deal different damage.** `old-tool-damage` ignored your configured weapon damage when players used them against affected mobs, and now applies it.
+- **Crafter blocks obey crafting restrictions.** With the default configuration, they can no longer make shields.
+- **Modeset permissions are stricter.** With `mode-permissions.enabled`, players without permission for any modeset no longer receive the world's default modules.
 
 ### Features
 
-* **armour:** add an option to prevent right-click armour swaps ([#723](https://github.com/kernitus/BukkitOldCombatMechanics/issues/723)) ([8d46b8b](https://github.com/kernitus/BukkitOldCombatMechanics/commit/8d46b8b6e18229291819974e8402cd613d899510))
-* **compatibility:** support Minecraft 26.4 and 26.4.1 ([bf56573](https://github.com/kernitus/BukkitOldCombatMechanics/commit/bf565730d8a31371b8864148e3de604d7f20197f))
-* **folia:** run combat mechanics on Folia servers ([#708](https://github.com/kernitus/BukkitOldCombatMechanics/issues/708)) ([19d0268](https://github.com/kernitus/BukkitOldCombatMechanics/commit/19d0268e1be4c43ad88edf1fb06235a7960cce49))
-* **packets:** reuse the server's PacketEvents when compatible ([#998](https://github.com/kernitus/BukkitOldCombatMechanics/issues/998)) ([7687da8](https://github.com/kernitus/BukkitOldCombatMechanics/commit/7687da836ace7a2ac85e37beda4384dd17d3d9ae))
-* **projectiles:** restore optional 1.8-style running bow boosts ([#721](https://github.com/kernitus/BukkitOldCombatMechanics/issues/721)) ([c7ccffe](https://github.com/kernitus/BukkitOldCombatMechanics/commit/c7ccffe113128fdf451a026a1797d86436258c19))
-* support Spigot again and label features that need Paper ([5fe3319](https://github.com/kernitus/BukkitOldCombatMechanics/commit/5fe33194872480bb278d8ed46d3fa1d33adbb05e))
+- Added support for Minecraft 26.4 and 26.4.1, including the sword blocking animation.
+- Added Folia support. [#708](https://github.com/kernitus/BukkitOldCombatMechanics/issues/708).
+- Spigot is supported again. Paper is still recommended, because some modules are limited or unavailable without it. `config.yml` marks each one.
+- Added `projectile-launch.bow-boost` for 1.8-style running bow boosts on Paper 1.19 and later. To use it, enable `relative-projectile-velocity` and set `bow-boost` to `true`. Both are off by default. [#721](https://github.com/kernitus/BukkitOldCombatMechanics/issues/721).
+- Added the `disable-armour-swapping` module, off by default, which stops right-clicks from replacing worn armour or elytra. [#723](https://github.com/kernitus/BukkitOldCombatMechanics/issues/723).
+- OCM now uses the server's standalone PacketEvents plugin when it is compatible, and its bundled copy otherwise. [#998](https://github.com/kernitus/BukkitOldCombatMechanics/issues/998).
 
+### Combat fixes
 
-### Bug Fixes
+- With `disable-attack-cooldown`, attack speed now updates when the held item changes because of a respawn, a broken item, a trident throw, an inventory move, a drop or a pickup. This affects items with their own speed in `held-item-attack-speeds`. OCM also no longer resets attack speeds set by other plugins for players who are not using the module.
+- `attack-frequency` now applies to mobs loaded with their chunk and, on Paper, to mobs moved between worlds. It also updates players as soon as a modeset change turns it on or off. When it stops applying, hit delays set by other plugins are restored instead of being reset to 20 ticks.
+- Partially charged attacks no longer lose too much Sharpness damage for players who are not using `old-tool-damage`, such as those in the default `new` modeset.
+- `old-critical-hits.allow-sprinting: false` now prevents critical hits while sprinting.
+- On Minecraft 1.20.6 and older, `old-armour-strength` no longer ignores Protection for damage from burning, drowning, suffocation, cramming and flying into walls.
+- The random Protection roll in `old-armour-strength` now matches 1.8, which makes it slightly weaker on average.
+- `old-armour-strength` no longer applies an armour piece's normal protection when custom items reduce a player's or mob's armour to zero.
+- `attack-range` now applies when a weapon is picked up into an empty hand, and no longer stays on weapons moved out of the selected slot.
+- `old-potion-effects` now corrects Weakness damage straight away when a player moves to a world where they use a different modeset.
+- `old-projectile-trajectory` and `relative-projectile-velocity` now work on more Paper versions, including 1.19.4, 1.20.4 and 1.20.6, where they previously did nothing.
 
-* **api:** deliver events to force-enabled player modules ([618a0b7](https://github.com/kernitus/BukkitOldCombatMechanics/commit/618a0b7c4b001d03522c9ff3c4313be9efb530fb))
-* **apples:** apply effects and cooldowns after consumption is accepted ([2c0b4fd](https://github.com/kernitus/BukkitOldCombatMechanics/commit/2c0b4fdada0e569c4420da03cf5739b174e5cd70))
-* **apples:** discard effects and cooldowns when another listener replaces the apple ([672d5dd](https://github.com/kernitus/BukkitOldCombatMechanics/commit/672d5dde92f0b7f8ad33cde9623acfa1e6ec9dd3))
-* **apples:** distinguish enchanted apples in legacy cooldown checks ([48d4fb4](https://github.com/kernitus/BukkitOldCombatMechanics/commit/48d4fb42fa6e54d83300547077c618f7e89c24b9))
-* **apples:** preserve potion changes made by other plugins ([f8af77f](https://github.com/kernitus/BukkitOldCombatMechanics/commit/f8af77f54af074ecf645ffa98e2193fe805501b6))
-* **apples:** report shared cooldowns from the latest consumption ([b25eae9](https://github.com/kernitus/BukkitOldCombatMechanics/commit/b25eae9b697c26c2058b874c506a7bf4b6415530))
-* **armour:** apply Protection to burning, drowning and suffocation on legacy servers ([174bafd](https://github.com/kernitus/BukkitOldCombatMechanics/commit/174bafd8415085536fe24d8d1122e1d0e6ecb026))
-* **armour:** apply Protection to elytra collisions and cramming on legacy servers ([91fa215](https://github.com/kernitus/BukkitOldCombatMechanics/commit/91fa2159590acda2c249f1278a09f7dc38943812))
-* **armour:** combine custom and stock modifiers on legacy Paper ([9a53ec6](https://github.com/kernitus/BukkitOldCombatMechanics/commit/9a53ec6701ca9eb7114f355d0ff538d685396f74))
-* **armour:** honour modifiers that reduce armour protection to zero ([de52746](https://github.com/kernitus/BukkitOldCombatMechanics/commit/de52746a865847f20ff124669e7a249289b519db))
-* **armour:** preserve native Unbreaking outcomes when scaling durability loss ([da38988](https://github.com/kernitus/BukkitOldCombatMechanics/commit/da38988756ed21c20f4efd3de1e5dff983077154))
-* **armour:** respect removed and customised armour components ([e017d95](https://github.com/kernitus/BukkitOldCombatMechanics/commit/e017d958e38586f600e8a55e6ac7e71a1e747fb0))
-* **armour:** roll Protection points uniformly across the legacy range ([f1449a7](https://github.com/kernitus/BukkitOldCombatMechanics/commit/f1449a7090d5c630ee9d2d40c23747ed5ca9de03))
-* **build:** prepare legacy Paper for Kotest and run only requested servers ([a635ab0](https://github.com/kernitus/BukkitOldCombatMechanics/commit/a635ab04f586b876f97d09272dd365170b33dfb9))
-* **chorus-fruit:** check the full landing area and preserve facing across build heights ([233420f](https://github.com/kernitus/BukkitOldCombatMechanics/commit/233420fa7e4dfa36f6caa6a7406c98ba3c888527))
-* **chorus:** honour food event vetoes and later nutrition changes ([b8b9caf](https://github.com/kernitus/BukkitOldCombatMechanics/commit/b8b9caff580f92569b02ef1cf3487c83d75edb06))
-* **chorus:** withhold nutrition for cancelled or replaced fruit ([4f12ebe](https://github.com/kernitus/BukkitOldCombatMechanics/commit/4f12ebe8e06a19423e10455828ce5a3e804fc5d2))
-* **combat:** restore mob hit delays when Paper disables the plugin ([c983f30](https://github.com/kernitus/BukkitOldCombatMechanics/commit/c983f30a5c5c563131f376ca450a95579658c3ee))
-* **config:** keep the active settings when a reload fails ([5ab2fb1](https://github.com/kernitus/BukkitOldCombatMechanics/commit/5ab2fb1e0db2295ec7dd3a76fe0a0be904ce24bd))
-* **config:** preserve custom map entries during upgrades ([5993d10](https://github.com/kernitus/BukkitOldCombatMechanics/commit/5993d1031cd691e39d1b2a42fc9c9c868b85def8))
-* **config:** reject duplicate module entries on reload ([5ce997b](https://github.com/kernitus/BukkitOldCombatMechanics/commit/5ce997b313b0200173627f3bc727c741bde421fa))
-* **config:** stop failed upgrades without retrying recursively ([0748063](https://github.com/kernitus/BukkitOldCombatMechanics/commit/0748063e2dc661f8714ae3e126e4ed4818467c60))
-* **cooldown:** preserve attack speed after cancelled hand and hotbar swaps ([dc951b8](https://github.com/kernitus/BukkitOldCombatMechanics/commit/dc951b80ead7ffd7276b52e0e36fbf7df51dea20))
-* **cooldown:** preserve custom attack speed on unrelated module overrides ([80de6de](https://github.com/kernitus/BukkitOldCombatMechanics/commit/80de6de3fd7bf9e689804dfa203c3e88a5806007))
-* **cooldown:** recalculate attack speed from the held item after respawn ([a1cf3da](https://github.com/kernitus/BukkitOldCombatMechanics/commit/a1cf3da66cc438ce6a5b01bdf6cb6f081ea39f7a))
-* **cooldown:** restore generic attack speed when a held weapon breaks ([ef2a0f1](https://github.com/kernitus/BukkitOldCombatMechanics/commit/ef2a0f19d65b0411e6467d7f468266d9c3bc6813))
-* **cooldown:** restore the attack speed displaced by the plugin on Paper ([a96b513](https://github.com/kernitus/BukkitOldCombatMechanics/commit/a96b513cfbec9ec0760b49731f35685fda0d1135))
-* **cooldown:** update attack speed after inventory transfers and drops ([7272317](https://github.com/kernitus/BukkitOldCombatMechanics/commit/72723172ec4b88f7b85f4dab4ee5eaa4ae179edc))
-* **cooldown:** update attack speed after throwing a trident ([97118cd](https://github.com/kernitus/BukkitOldCombatMechanics/commit/97118cdb28e9f8b17a49428316ff083f2309a504))
-* **crafting:** enforce enchanted golden apple restrictions after reload ([58fc7c5](https://github.com/kernitus/BukkitOldCombatMechanics/commit/58fc7c54a1198a73c3d2c16fbac06c487cafc899))
-* **crafting:** enforce item and enchanted golden apple restrictions in automated crafters ([ef4e3a9](https://github.com/kernitus/BukkitOldCombatMechanics/commit/ef4e3a969bf77b29c925094ca039979f52f8e119))
-* **critical-hits:** honour the sprinting setting on melee attacks ([375bd0e](https://github.com/kernitus/BukkitOldCombatMechanics/commit/375bd0eca69d7f26e7980f6ecc7fdbd888e5725e))
-* **damage:** apply attack strength once to enchantment bonuses ([00a8129](https://github.com/kernitus/BukkitOldCombatMechanics/commit/00a812970e3111644775957e38b93d95c6257b87))
-* **damage:** recognise undead horse variants on legacy Paper ([786445b](https://github.com/kernitus/BukkitOldCombatMechanics/commit/786445b9d0afe96aeb2a0860bde5a48d33f84f54))
-* **damage:** separate Smite and Bane of Arthropods bonuses from weapon damage ([fb8407f](https://github.com/kernitus/BukkitOldCombatMechanics/commit/fb8407fa03c8c674985d81742e451f61f4702c4a))
-* **folia:** honour chorus teleport vetoes and preserve offhand items during reload ([#708](https://github.com/kernitus/BukkitOldCombatMechanics/issues/708)) ([1247ae6](https://github.com/kernitus/BukkitOldCombatMechanics/commit/1247ae6695391f4863fe0602b7d2d9cccce587d0))
-* **folia:** preserve offhand items, combat immunity and safe chorus landings ([#708](https://github.com/kernitus/BukkitOldCombatMechanics/issues/708)) ([6038e8c](https://github.com/kernitus/BukkitOldCombatMechanics/commit/6038e8c808a4da8e61d46b993e9e7f02a9199300))
-* **folia:** restore chorus teleport effects, offhand items and attack speed ([#708](https://github.com/kernitus/BukkitOldCombatMechanics/issues/708)) ([a9ad65c](https://github.com/kernitus/BukkitOldCombatMechanics/commit/a9ad65cbfc85a12a09489b5e31890a510c39e9a6))
-* **hooks:** unregister PlaceholderAPI before closing player storage ([c86f014](https://github.com/kernitus/BukkitOldCombatMechanics/commit/c86f01471e10f63e658c36e3547b9bc62c63b126))
-* **immunity:** preserve custom mob hit delays across reloads and world changes ([a6fd832](https://github.com/kernitus/BukkitOldCombatMechanics/commit/a6fd832898988b84667c72df6db1cc48fea032bf))
-* **immunity:** update player hit delays when modesets or overrides change ([253df37](https://github.com/kernitus/BukkitOldCombatMechanics/commit/253df37baa56c44ffe29671dd04721b427801812))
-* **knockback:** preserve arrow knockback after same-tick melee on Paper 1.12.2 ([#708](https://github.com/kernitus/BukkitOldCombatMechanics/issues/708)) ([296af97](https://github.com/kernitus/BukkitOldCombatMechanics/commit/296af97299a4ac07c2a8e46ab3471ba384c7da8f))
-* **modesets:** retain world restrictions when an unload is cancelled ([c2eb0e2](https://github.com/kernitus/BukkitOldCombatMechanics/commit/c2eb0e2e340a649b66ef171feffb81beff07ef7d))
-* **modesets:** validate configuration and reconcile online selections on reload ([b79ff2f](https://github.com/kernitus/BukkitOldCombatMechanics/commit/b79ff2f3e0bae53f0285b11ac9bd2d25238a763b))
-* **offhand:** enforce restrictions on join and reload and refresh returned weapons ([f52ad03](https://github.com/kernitus/BukkitOldCombatMechanics/commit/f52ad0392df738d9ffdc12720306b72955dde4bf))
-* **packets:** decode named sound identifiers on legacy servers ([13594c6](https://github.com/kernitus/BukkitOldCombatMechanics/commit/13594c661b77c10363b41e64af472244e3389ab3))
-* **pearls:** preserve launch effects and enforce cooldowns only on successful throws ([0a580fa](https://github.com/kernitus/BukkitOldCombatMechanics/commit/0a580faf4e8ea87e607fc95950dd76606d4c96e0))
-* **pearls:** preserve native throws when removing the cooldown ([c1ba51b](https://github.com/kernitus/BukkitOldCombatMechanics/commit/c1ba51b4e335428cd9050d86e27956424c5de497))
-* **permissions:** honour modeset restrictions and wildcard grants for modesets and reload ([2416fb1](https://github.com/kernitus/BukkitOldCombatMechanics/commit/2416fb1583052a4fdbf078f1a3ce91e9ea7063c4))
-* **potions:** adjust thrown potions without changing held items and refresh Weakness across worlds ([5ce25c4](https://github.com/kernitus/BukkitOldCombatMechanics/commit/5ce25c41983dad1c86d8a73ea1ef2d9cdf16da85))
-* **projectiles:** resolve namespaced bow materials on legacy Paper ([a50808a](https://github.com/kernitus/BukkitOldCombatMechanics/commit/a50808a75cce185631e9821202a99d915f919e00))
-* **range:** apply custom reach when a weapon enters an empty hand on pickup ([724ec1c](https://github.com/kernitus/BukkitOldCombatMechanics/commit/724ec1c8860313ee74bdd5b585a46f39cc4ac6d8))
-* **range:** clear custom reach when weapons leave the selected slot ([ac1fd57](https://github.com/kernitus/BukkitOldCombatMechanics/commit/ac1fd579c2b4c588a6489edcc71aa2167176eaa3))
-* **stats:** retain download counts after timeouts and incomplete responses ([09711bf](https://github.com/kernitus/BukkitOldCombatMechanics/commit/09711bf40592d7243585f8f73ae32f8727c97faa))
-* **storage:** coalesce scheduled player saves ([ce1d742](https://github.com/kernitus/BukkitOldCombatMechanics/commit/ce1d742e96b7d47ce09d66d8c914b38d558cb16b))
-* **storage:** preserve unreadable player data on startup ([a6e40a2](https://github.com/kernitus/BukkitOldCombatMechanics/commit/a6e40a22ab56e469de65022916f93a7c776b9e47))
-* **storage:** replace player data only after a complete save ([29e5fa3](https://github.com/kernitus/BukkitOldCombatMechanics/commit/29e5fa3f8fd59fbba4105edda93ad5304b91cc83))
-* **storage:** save consistent player snapshots in write order ([9b968a1](https://github.com/kernitus/BukkitOldCombatMechanics/commit/9b968a1757dc2a32e39b937b2122a6cf13dba67a))
-* **sword-blocking:** respect defender permissions and modesets and protect offhand items ([6dab268](https://github.com/kernitus/BukkitOldCombatMechanics/commit/6dab2688a2bf73a0bcdf942a5b245bfaf5b907c5))
-* **test:** suggest valid Kotest filters without excluding changed gameplay modules ([3bd756b](https://github.com/kernitus/BukkitOldCombatMechanics/commit/3bd756b4dcfebb45449b1208281a17cc89e55548))
-* **updater:** notify the permitted player who triggered the update check ([76b24fe](https://github.com/kernitus/BukkitOldCombatMechanics/commit/76b24fe272e0c05ce2d4bdafaf5e08519f789ae0))
-* **updater:** validate downloaded plugins before staging them for installation ([6064677](https://github.com/kernitus/BukkitOldCombatMechanics/commit/60646778684909e16e5b960c1d9073179d072da4))
+### Item fixes
 
+- With the Paper blocking animation, sword blocking now follows the defender's modeset instead of the attacker's. With `use-permission` on, players without `oldcombatmechanics.swordblock` can no longer block.
+- The shield fallback for sword blocking no longer overwrites an item that another plugin puts in the offhand, or loses the stored offhand item when another plugin cancels the player's death.
+- `disable-offhand` now also moves restricted items out of the offhand when players join and after a reload.
+- Golden apple effects and cooldowns no longer apply when another plugin cancels eating at the last moment or swaps the apple, and potion changes that other plugins make as it is eaten are kept.
+- With `cooldown.is-shared`, the golden apple cooldown placeholders now count from the last apple of either type. On 1.12.2 and older, enchanted apples now always obey their own cooldown.
+- Disabling `old-golden-apples` now stops the enchanted golden apple recipe after a reload, without a restart.
+- `chorus-fruit` with a custom teleport distance now searches down as well as up for a safe landing, and keeps the direction the player is facing. At any distance, its hunger and saturation settings no longer override plugins that cancel eating the fruit or change the food gained.
+- With `disable-enderpearl-cooldown`, ender pearls make their throwing sound again and count towards the item-use statistic. Throws cancelled by another plugin no longer use a pearl or start the cooldown.
+- On Minecraft 1.9, `disable-enderpearl-cooldown` now removes the vanilla cooldown, and each throw uses one pearl instead of two.
+- `old-potion-effects` now changes only the thrown potion, leaving the held item untouched.
+- On servers older than 1.19.3, `disable-attack-sounds` no longer stops working when a plugin or `/playsound` plays a sound by name, and it now blocks listed sounds played that way.
 
-### Performance
+### Configuration, storage and updates
 
-* **armour:** avoid unnecessary modifier lookups and debug calculations ([4097720](https://github.com/kernitus/BukkitOldCombatMechanics/commit/4097720b89c07820b18f3ea2d0ef926fd78fcfc5))
-* **damage:** skip preattack capture while damage processing is inactive ([688a1dd](https://github.com/kernitus/BukkitOldCombatMechanics/commit/688a1ddf4a583425b7357b5be55b0c3790a362ed))
-* **modesets:** read active player modesets directly from memory ([8a73b0e](https://github.com/kernitus/BukkitOldCombatMechanics/commit/8a73b0e81cec39a865bcd3202e42e6efbbdffc0c))
-* **projectiles:** skip launch attribution when no correction applies ([3e6f635](https://github.com/kernitus/BukkitOldCombatMechanics/commit/3e6f6359fb8a883051bc114377ff8182f76d8844))
+- A failed `/ocm reload` now keeps the previous settings running.
+- `/ocm reload` now moves online players to another modeset if theirs has been removed or their world no longer allows it.
+- Modeset names under `worlds` that do not exist are now ignored, and players get the first valid name in the list.
+- On servers older than 1.18.1, upgrading from 2.8.1 now keeps your `config.yml` instead of replacing it with the defaults.
+- Upgrades now keep entries you added to or removed from the attack speed, tool damage, golden apple and potion duration lists.
+- `oldcombatmechanics.modeset.*` now grants every modeset, and `oldcombatmechanics.*` now includes `oldcombatmechanics.reload`.
+- Players' saved modesets are no longer damaged if the server crashes while OCM is saving them. If `players.bson` cannot be opened at startup, OCM now disables itself and leaves the file alone instead of starting with no saved modesets.
+- The automatic updater now checks that a download is a complete copy of OCM before the server can install it. Players with `oldcombatmechanics.notify` are now told in chat about available updates when they join.
+
+### API
+
+- Force-enabling a module for one player now works when the module is listed in `disabled_modules`.
+- `PlayerModesetChangeEvent` has a new `RELOAD` reason.
+- `getSharpnessDamage()` and `getMobEnchantmentsDamage()` on `OCMEntityDamageByEntityEvent` now return values before attack cooldown scaling.
+
+Report issues on [GitHub](https://github.com/kernitus/BukkitOldCombatMechanics/issues).
 
 ## [2.8.1](https://github.com/kernitus/BukkitOldCombatMechanics/compare/v2.8.0...v2.8.1) (2026-11-16)
 
