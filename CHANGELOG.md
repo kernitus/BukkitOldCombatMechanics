@@ -1,5 +1,74 @@
 # Changelog
 
+## [2.9.0](https://github.com/kernitus/BukkitOldCombatMechanics/compare/v2.8.1...v2.9.0) (2026-12-23)
+
+This release supports Minecraft 26.4 and 26.4.1, adds Folia support, brings back Spigot support, and adds 1.8-style bow boosting and an option to stop right-click armour swapping. It also corrects many damage, armour, cooldown and configuration problems, some of which change combat balance.
+
+### Upgrading from 2.8.1
+
+- **Check your configuration before restarting.** OCM now disables itself at startup, with an error in the console, for three mistakes that 2.8.1 let through: a world whose modesets are not written as a list, a module that appears twice in the same list, and two modeset names that differ only in capitals.
+- **Players on 26.4 may be disconnected from some older servers.** This can happen when they join through ViaVersion 5.13 or later on Paper 1.16.5 and older, and possibly on Spigot. The cause is a bug in PacketEvents 2.15.1, which OCM includes. PacketEvents 2.15.2 should help once it is released: install it as a separate plugin, and OCM will use it instead of its own copy.
+- **Ender pearls fly less far.** `disable-enderpearl-cooldown`, which is on by default, now keeps the game's own throw instead of launching pearls faster than normal.
+- **Armour with Unbreaking wears faster on recent Minecraft versions.** `old-armour-durability`, which is on by default, applied Unbreaking twice there, so this armour lasted too long.
+- **Smite and Bane of Arthropods weapons deal different damage.** `old-tool-damage` ignored your configured weapon damage when players used them against affected mobs, and now applies it.
+- **Crafter blocks obey crafting restrictions.** With the default configuration, they can no longer make shields.
+- **Modeset permissions are stricter.** With `mode-permissions.enabled`, players without permission for any modeset no longer receive the world's default modules.
+
+### Features
+
+- Added support for Minecraft 26.4 and 26.4.1, including the sword blocking animation.
+- Added Folia support. [#708](https://github.com/kernitus/BukkitOldCombatMechanics/issues/708).
+- Spigot is supported again. Paper is still recommended, because some modules are limited or unavailable without it. `config.yml` marks each one.
+- Added `projectile-launch.bow-boost` for 1.8-style running bow boosts on Paper 1.19 and later. To use it, enable `relative-projectile-velocity` and set `bow-boost` to `true`. Both are off by default. [#721](https://github.com/kernitus/BukkitOldCombatMechanics/issues/721).
+- Added the `disable-armour-swapping` module, off by default, which stops right-clicks from replacing worn armour or elytra. [#723](https://github.com/kernitus/BukkitOldCombatMechanics/issues/723).
+- OCM now uses the server's standalone PacketEvents plugin when it is compatible, and its bundled copy otherwise. [#998](https://github.com/kernitus/BukkitOldCombatMechanics/issues/998).
+
+### Combat fixes
+
+- With `disable-attack-cooldown`, attack speed now updates when the held item changes because of a respawn, a broken item, a trident throw, an inventory move, a drop or a pickup. This affects items with their own speed in `held-item-attack-speeds`. OCM also no longer resets attack speeds set by other plugins for players who are not using the module.
+- `attack-frequency` now applies to mobs loaded with their chunk and, on Paper, to mobs moved between worlds. It also updates players as soon as a modeset change turns it on or off. When it stops applying, hit delays set by other plugins are restored instead of being reset to 20 ticks.
+- Partially charged attacks no longer lose too much Sharpness damage for players who are not using `old-tool-damage`, such as those in the default `new` modeset.
+- `old-critical-hits.allow-sprinting: false` now prevents critical hits while sprinting.
+- On Minecraft 1.20.6 and older, `old-armour-strength` no longer ignores Protection for damage from burning, drowning, suffocation, cramming and flying into walls.
+- The random Protection roll in `old-armour-strength` now matches 1.8, which makes it slightly weaker on average.
+- `old-armour-strength` no longer applies an armour piece's normal protection when custom items reduce a player's or mob's armour to zero.
+- `attack-range` now applies when a weapon is picked up into an empty hand, and no longer stays on weapons moved out of the selected slot.
+- `old-potion-effects` now corrects Weakness damage straight away when a player moves to a world where they use a different modeset.
+- `old-projectile-trajectory` and `relative-projectile-velocity` now work on more Paper versions, including 1.19.4, 1.20.4 and 1.20.6, where they previously did nothing.
+
+### Item fixes
+
+- With the Paper blocking animation, sword blocking now follows the defender's modeset instead of the attacker's. With `use-permission` on, players without `oldcombatmechanics.swordblock` can no longer block.
+- The shield fallback for sword blocking no longer overwrites an item that another plugin puts in the offhand, or loses the stored offhand item when another plugin cancels the player's death.
+- `disable-offhand` now also moves restricted items out of the offhand when players join and after a reload.
+- Golden apple effects and cooldowns no longer apply when another plugin cancels eating at the last moment or swaps the apple, and potion changes that other plugins make as it is eaten are kept.
+- With `cooldown.is-shared`, the golden apple cooldown placeholders now count from the last apple of either type. On 1.12.2 and older, enchanted apples now always obey their own cooldown.
+- Disabling `old-golden-apples` now stops the enchanted golden apple recipe after a reload, without a restart.
+- `chorus-fruit` with a custom teleport distance now searches down as well as up for a safe landing, and keeps the direction the player is facing. At any distance, its hunger and saturation settings no longer override plugins that cancel eating the fruit or change the food gained.
+- With `disable-enderpearl-cooldown`, ender pearls make their throwing sound again and count towards the item-use statistic. Throws cancelled by another plugin no longer use a pearl or start the cooldown.
+- On Minecraft 1.9, `disable-enderpearl-cooldown` now removes the vanilla cooldown, and each throw uses one pearl instead of two.
+- `old-potion-effects` now changes only the thrown potion, leaving the held item untouched.
+- On servers older than 1.19.3, `disable-attack-sounds` no longer stops working when a plugin or `/playsound` plays a sound by name, and it now blocks listed sounds played that way.
+
+### Configuration, storage and updates
+
+- A failed `/ocm reload` now keeps the previous settings running.
+- `/ocm reload` now moves online players to another modeset if theirs has been removed or their world no longer allows it.
+- Modeset names under `worlds` that do not exist are now ignored, and players get the first valid name in the list.
+- On servers older than 1.18.1, upgrading from 2.8.1 now keeps your `config.yml` instead of replacing it with the defaults.
+- Upgrades now keep entries you added to or removed from the attack speed, tool damage, golden apple and potion duration lists.
+- `oldcombatmechanics.modeset.*` now grants every modeset, and `oldcombatmechanics.*` now includes `oldcombatmechanics.reload`.
+- Players' saved modesets are no longer damaged if the server crashes while OCM is saving them. If `players.bson` cannot be opened at startup, OCM now disables itself and leaves the file alone instead of starting with no saved modesets.
+- The automatic updater now checks that a download is a complete copy of OCM before the server can install it. Players with `oldcombatmechanics.notify` are now told in chat about available updates when they join.
+
+### API
+
+- Force-enabling a module for one player now works when the module is listed in `disabled_modules`.
+- `PlayerModesetChangeEvent` has a new `RELOAD` reason.
+- `getSharpnessDamage()` and `getMobEnchantmentsDamage()` on `OCMEntityDamageByEntityEvent` now return values before attack cooldown scaling.
+
+Report issues on [GitHub](https://github.com/kernitus/BukkitOldCombatMechanics/issues).
+
 ## [2.8.1](https://github.com/kernitus/BukkitOldCombatMechanics/compare/v2.8.0...v2.8.1) (2026-11-16)
 
 
